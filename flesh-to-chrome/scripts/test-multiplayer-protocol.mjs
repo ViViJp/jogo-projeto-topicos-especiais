@@ -65,6 +65,20 @@ assert.equal(protocol.isMultiplayerMessage({ ...validSnapshot, velocityX: Infini
 assert.equal(protocol.isMultiplayerMessage({ ...validSnapshot, credits: -1 }), false);
 assert.equal(protocol.isMultiplayerMessage({ ...validSnapshot, state: "teleporting" }), false);
 
+const prepare = { type: "race-prepare", protocolVersion: version, raceId, sentAt: now };
+assert.equal(protocol.isMultiplayerMessage({ ...prepare, participants: ["alex-A", "alex-B"] }), true);
+assert.equal(
+  protocol.isMultiplayerMessage({ ...prepare, participants: ["alex-A", "alex-B", "alex-C", "alex-D"] }),
+  true,
+);
+assert.equal(protocol.isMultiplayerMessage({ ...prepare, participants: ["alex-A"] }), false);
+assert.equal(
+  protocol.isMultiplayerMessage({ ...prepare, participants: ["a", "b", "c", "d", "e"] }),
+  false,
+);
+assert.equal(protocol.isMultiplayerMessage({ ...prepare, participants: ["alex-A", "alex-A"] }), false);
+assert.equal(protocol.isMultiplayerMessage(prepare), false);
+
 assert.equal(
   protocol.isMultiplayerMessage({
     type: "race-start",

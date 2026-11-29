@@ -1,4 +1,6 @@
-export const MULTIPLAYER_PROTOCOL_VERSION = 2 as const;
+export const MULTIPLAYER_PROTOCOL_VERSION = 3 as const;
+export const MIN_RACE_PARTICIPANTS = 2;
+export const MAX_RACE_PARTICIPANTS = 4;
 export const MAX_RACE_DURATION_MS = 30 * 60 * 1000;
 export const MAX_PROTOCOL_CREDITS = 100;
 
@@ -24,6 +26,8 @@ export interface PeerStateMessage {
 export interface RacePrepareMessage extends RaceScopedMessage {
   type: "race-prepare";
   sentAt: number;
+  /** Anfitrião primeiro, depois os demais corredores da largada. */
+  participants: string[];
 }
 
 export interface RaceReadyMessage extends RaceScopedMessage {
@@ -129,6 +133,7 @@ export function isMultiplayerMessage(value: unknown): value is MultiplayerMessag
     case "peer-state":
       return typeof value.ready === "boolean" && isTimestamp(value.sentAt);
     case "race-prepare":
+      return hasValidRaceId(value) && isTimestamp(value.sentAt) && isParticipantList(value.participants);
     case "race-ready":
       return hasValidRaceId(value) && isTimestamp(value.sentAt);
     case "player-snapshot":
@@ -163,6 +168,16 @@ export function isMultiplayerMessage(value: unknown): value is MultiplayerMessag
 
 function hasValidRaceId(value: Record<string, unknown>): boolean {
   return isIdentifier(value.raceId);
+}
+
+function isParticipantList(value: unknown): value is string[] {
+  return (
+    Array.isArray(value) &&
+    value.length >= MIN_RACE_PARTICIPANTS &&
+    value.length <= MAX_RACE_PARTICIPANTS &&
+    value.every(isIdentifier) &&
+    new Set(value).size === value.length
+  );
 }
 
 function isSessionDescription(value: unknown, expectedType: "offer" | "answer"): boolean {

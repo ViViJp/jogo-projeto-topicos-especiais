@@ -16,6 +16,8 @@ import {
 } from "../levels/TiledMultiplayer";
 import {
   MAX_RACE_DURATION_MS,
+  MAX_RACE_PARTICIPANTS,
+  MIN_RACE_PARTICIPANTS,
   MULTIPLAYER_PROTOCOL_VERSION,
   MultiplayerMessage,
   PlayerSnapshotMessage,
@@ -84,12 +86,46 @@ const REMATCH_GUARD_MS = 800;
 const OPPONENT_MAX_LEAD_MS = 150;
 const OPPONENT_MAX_LEAD_SPEED = 1_000;
 const ALL_ABILITIES = { legs: true, arms: true, eyes: true, thrusters: true } as const;
+/** Quem parou de mandar peer-state (saiu ou entrou em corrida) deixa o lobby. */
+const LOBBY_PEER_TTL_MS = 3_000;
+const RIVAL_TINTS = [0xff67d4, 0xffb347, 0x7cfc9a] as const;
 
 type RacePhase = "lobby" | "countdown" | "racing" | "finished";
 
 interface RaceResult {
   rawTimeMs: number;
   credits: number;
+}
+
+interface RemoteTarget {
+  x: number;
+  y: number;
+  velocityX: number;
+  receivedAt: number;
+  state: PlayerSnapshotMessage["state"];
+  credits: number;
+}
+
+/** Estado de cada corredor remoto da largada atual. */
+interface Rival {
+  peerId: string;
+  sprite?: Phaser.GameObjects.Sprite;
+  visualState?: PlayerSnapshotMessage["state"];
+  target?: RemoteTarget;
+  lastSequence: number;
+  lastSentAt: number;
+  lastCredits: number;
+  checkpointReached: boolean;
+  result?: RaceResult;
+  dnf: boolean;
+  left: boolean;
+}
+
+interface ResultEntry {
+  label: string;
+  result?: RaceResult;
+  dnf: boolean;
+  left: boolean;
 }
 
 /** Corrida competitiva descrita na secao 21 do GDD. */
@@ -100,8 +136,6 @@ export class MultiplayerScene extends Phaser.Scene {
   private runtime?: TiledPhase5Runtime;
   /** Fundo do Topo (image layers do mapa); visível já no lobby. */
   private backdrop?: ParallaxBackdrop;
-  private opponentSprite?: Phaser.GameObjects.Sprite;
-  private opponentVisualState?: PlayerSnapshotMessage["state"];
 
   private statusText?: Phaser.GameObjects.Text;
   private peersText?: Phaser.GameObjects.Text;
@@ -115,8 +149,14 @@ export class MultiplayerScene extends Phaser.Scene {
 
   private localPeerId = "";
   private roomId = "";
-  private opponentPeerId?: string;
-  private remoteReady = false;
+  /** peerId -> último peer-state recebido no lobby (Date.now()). */
+  private readonly lobbyPeers = new Map<string, number>();
+  private readonly clockOffsets = new Map<string, number>();
+  private readonly rivals = new Map<string, Rival>();
+  /** Anfitrião: corredores que já confirmaram a largada. */
+  private readonly raceReadyPeers = new Set<string>();
+  private coordinatorId?: string;
+  private lastSignalingState: SignalingState = "connecting";
   private preparedRaceId?: string;
   private startHandshakeTimer?: Phaser.Time.TimerEvent;
   private nextStartAttemptAt = 0;
@@ -124,9 +164,7 @@ export class MultiplayerScene extends Phaser.Scene {
   private raceStartAt = 0;
   private finishDeadlineAt?: number;
   private localResult?: RaceResult;
-  private remoteResult?: RaceResult;
   private localDnf = false;
-  private remoteDnf = false;
   private collectedCredits = new Set<string>();
   private checkpoint: { x: number; y: number } = { ...TILED_MULTIPLAYER_SPAWN };
   private raceSpawn: { x: number; y: number } = { ...TILED_MULTIPLAYER_SPAWN };
@@ -145,19 +183,6 @@ export class MultiplayerScene extends Phaser.Scene {
   private lastHeartbeatAt = 0;
   private lastSnapshotAt = 0;
   private snapshotSequence = 0;
-  private lastRemoteSequence = -1;
-  private lastRemoteSentAt = 0;
-  private lastRemoteCredits = 0;
-  private remoteCheckpointReached = false;
-  private remoteClockOffsetMs?: number;
-  private remoteTarget?: {
-    x: number;
-    y: number;
-    velocityX: number;
-    receivedAt: number;
-    state: PlayerSnapshotMessage["state"];
-    credits: number;
-  };
 
   constructor() {
     super("MultiplayerScene");
@@ -269,8 +294,6 @@ export class MultiplayerScene extends Phaser.Scene {
     this.lobbyObjects = [];
     this.player = undefined;
     this.runtime = undefined;
-    this.opponentSprite = undefined;
-    this.opponentVisualState = undefined;
     this.statusText = undefined;
     this.peersText = undefined;
     this.timerText = undefined;
@@ -339,6 +362,9 @@ export class MultiplayerScene extends Phaser.Scene {
       this.lastHeartbeatAt = time;
     }
 
+    // Só o anfitrião inicia; com a sala cheia a largada sai sozinha (sendReady).
+    if (this.phase === "lobby" && this.input$.isConfirmJustDown()) this.tryScheduleRace();
+
     if (this.phase === "countdown") this.updateCountdown();
 
     if (this.phase === "racing") {
@@ -362,15 +388,19 @@ export class MultiplayerScene extends Phaser.Scene {
   /** Apresentação local sincronizada após a etapa de física da corrida. */
   private updatePresentation(_time: number, delta: number): void {
     if (this.phase === "racing") this.updateCamera();
-    this.updateOpponent(delta);
+    this.rivals.forEach((rival) => this.updateRival(rival, delta));
     this.backdrop?.update(this.cameras.main.scrollX, delta);
   }
 
   private resetSessionState(): void {
     this.localPeerId = createPeerId();
     this.roomId = roomFromUrl();
-    this.opponentPeerId = undefined;
-    this.remoteReady = false;
+    this.lobbyPeers.clear();
+    this.clockOffsets.clear();
+    this.rivals.clear();
+    this.raceReadyPeers.clear();
+    this.coordinatorId = undefined;
+    this.lastSignalingState = "connecting";
     this.preparedRaceId = undefined;
     this.clearStartHandshakeTimer();
     this.nextStartAttemptAt = 0;
@@ -378,9 +408,7 @@ export class MultiplayerScene extends Phaser.Scene {
     this.raceStartAt = 0;
     this.finishDeadlineAt = undefined;
     this.localResult = undefined;
-    this.remoteResult = undefined;
     this.localDnf = false;
-    this.remoteDnf = false;
     this.collectedCredits.clear();
     this.checkpoint = { ...TILED_MULTIPLAYER_SPAWN };
     this.raceSpawn = { ...TILED_MULTIPLAYER_SPAWN };
@@ -393,13 +421,6 @@ export class MultiplayerScene extends Phaser.Scene {
     this.respawning = false;
     this.returning = false;
     this.snapshotSequence = 0;
-    this.lastRemoteSequence = -1;
-    this.lastRemoteSentAt = 0;
-    this.lastRemoteCredits = 0;
-    this.remoteCheckpointReached = false;
-    this.remoteTarget = undefined;
-    this.opponentVisualState = undefined;
-    this.remoteClockOffsetMs = undefined;
   }
 
   private createLobby(): void {
@@ -445,7 +466,10 @@ export class MultiplayerScene extends Phaser.Scene {
       .text(centerX, 245, "Conectando ao servidor...", textStyle("#FFD37C", "22px"))
       .setOrigin(0.5);
     this.peersText = this.add
-      .text(centerX, 305, "Aguardando oponente", textStyle("#e8ecff", "26px"))
+      .text(centerX, 315, `JOGADORES 1/${MAX_RACE_PARTICIPANTS}`, {
+        ...textStyle("#e8ecff", "22px"),
+        align: "center",
+      })
       .setOrigin(0.5);
     this.registerViewportLayout(() => {
       this.statusText?.setX(this.scale.width / 2);
@@ -455,7 +479,7 @@ export class MultiplayerScene extends Phaser.Scene {
     this.addLobbyObject(this.peersText);
 
     const copyButton = this.add
-      .text(centerX, 400, "[ COPIAR CONVITE PARA O OPONENTE ]", {
+      .text(centerX, 420, "[ COPIAR CONVITE DA SALA ]", {
         ...textStyle("#7CFCEA", "20px"),
         backgroundColor: "#102824",
         padding: { x: 16, y: 10 },
@@ -472,7 +496,8 @@ export class MultiplayerScene extends Phaser.Scene {
         .text(
           centerX,
           505,
-          "2 jogadores • 20 créditos • " + TILED_MULTIPLAYER_CHECKPOINT_COUNT + " checkpoints • limite final de 20 s\n" +
+          `${MIN_RACE_PARTICIPANTS} a ${MAX_RACE_PARTICIPANTS} jogadores • 20 créditos • ` +
+            TILED_MULTIPLAYER_CHECKPOINT_COUNT + " checkpoints • limite final de 20 s\n" +
             "Tempo ajustado = tempo bruto - 0,5 s por crédito",
           { ...textStyle("#8892b0", "16px"), align: "center" }
         )
@@ -560,83 +585,92 @@ export class MultiplayerScene extends Phaser.Scene {
   }
 
   private handlePeerConnected(peerId: string, recovered: boolean): void {
-    if (this.opponentPeerId && this.opponentPeerId !== peerId) return;
-    this.opponentPeerId = peerId;
     if (recovered && this.phase !== "lobby") {
-      this.flashRaceMessage("CONEXÃO RECUPERADA");
+      if (!this.rivals.has(peerId)) return;
+      this.flashRaceMessage(`${peerId} RECONECTOU`);
       this.resendRaceState();
       return;
     }
-    this.peersText?.setText(`Oponente conectado: ${peerId}`);
-    this.statusText?.setText("Sincronizando largada...").setColor("#7CFCEA");
-    this.sendReady();
+    if (this.phase === "lobby") this.sendReady();
   }
 
   private handlePeerReconnecting(peerId: string): void {
-    if (peerId !== this.opponentPeerId) return;
     if (this.phase === "lobby") {
-      this.statusText?.setText("Recuperando conexão...").setColor("#FFD37C");
-    } else if (this.phase !== "finished") {
-      this.flashRaceMessage("CONEXÃO INSTÁVEL — RECONECTANDO (10 S)");
+      if (this.lobbyPeers.has(peerId)) {
+        this.statusText?.setText("Recuperando conexão...").setColor("#FFD37C");
+      }
+    } else if (this.phase !== "finished" && this.rivals.has(peerId)) {
+      this.flashRaceMessage(`${peerId} INSTÁVEL — RECONECTANDO (10 S)`);
     }
   }
 
   private handlePeerDisconnected(peerId: string): void {
-    if (peerId !== this.opponentPeerId) return;
-    if (this.phase === "countdown" || this.phase === "racing") {
+    if (this.phase === "lobby") {
+      this.lobbyPeers.delete(peerId);
+      if (this.preparedRaceId && this.rivals.has(peerId)) {
+        this.failStartHandshake("Um jogador desconectou antes da largada.");
+      }
+      this.refreshLobby();
+      return;
+    }
+    const rival = this.rivals.get(peerId);
+    if (!rival || this.phase === "finished" || rival.left) return;
+    rival.left = true;
+    rival.sprite?.setVisible(false);
+    const remaining = [...this.rivals.values()].filter((other) => !other.left);
+    if (remaining.length === 0 && ![...this.rivals.values()].some((other) => other.result)) {
       this.showDisconnectVictory();
       return;
     }
-    if (this.phase === "lobby") {
-      this.clearStartHandshakeTimer();
-      this.preparedRaceId = undefined;
-      this.opponentPeerId = undefined;
-      this.remoteReady = false;
-      this.peersText?.setText("Aguardando oponente");
-      this.statusText?.setText("Oponente desconectou. Convide novamente.").setColor("#FFD37C");
-    }
+    this.flashRaceMessage(`${peerId} SAIU DA CORRIDA`);
+    this.checkAllSettled();
   }
 
   private handleNetworkMessage(peerId: string, message: MultiplayerMessage): void {
-    if (this.opponentPeerId && peerId !== this.opponentPeerId) return;
-    this.opponentPeerId = peerId;
-
     switch (message.type) {
       case "peer-state":
-        if (!this.isRemoteTimestampCurrent(message.sentAt)) return;
-        this.updateRemoteClock(message.sentAt);
-        this.remoteReady = message.ready;
-        this.tryScheduleRace();
+        if (!this.isRemoteTimestampCurrent(peerId, message.sentAt)) return;
+        this.updateRemoteClock(peerId, message.sentAt);
+        if (this.phase !== "lobby") return;
+        if (message.ready) this.lobbyPeers.set(peerId, Date.now());
+        else this.lobbyPeers.delete(peerId);
+        this.refreshLobby();
         break;
       case "race-prepare":
-        if (this.isRemoteTimestampCurrent(message.sentAt)) {
-          this.updateRemoteClock(message.sentAt);
-          this.handleRacePrepare(peerId, message.raceId);
+        if (this.isRemoteTimestampCurrent(peerId, message.sentAt)) {
+          this.updateRemoteClock(peerId, message.sentAt);
+          this.handleRacePrepare(peerId, message.raceId, message.participants);
         }
         break;
       case "race-ready":
-        if (this.isRemoteTimestampCurrent(message.sentAt)) {
-          this.updateRemoteClock(message.sentAt);
+        if (this.isRemoteTimestampCurrent(peerId, message.sentAt)) {
+          this.updateRemoteClock(peerId, message.sentAt);
           this.handleRaceReady(peerId, message.raceId);
         }
         break;
       case "race-start":
         this.handleRaceStart(peerId, message.raceId, message.startAt);
         break;
-      case "player-snapshot":
-        if (this.isSnapshotConsistent(message)) {
-          this.updateRemoteClock(message.sentAt);
-          this.applyRemoteSnapshot(message);
+      case "player-snapshot": {
+        const rival = this.rivals.get(peerId);
+        if (rival && this.isSnapshotConsistent(rival, message)) {
+          this.updateRemoteClock(peerId, message.sentAt);
+          this.applyRemoteSnapshot(rival, message);
         }
         break;
-      case "race-finish":
-        if (this.isRaceMessageCurrent(message.raceId)) this.handleRemoteFinish(message);
+      }
+      case "race-finish": {
+        const rival = this.rivals.get(peerId);
+        if (rival && this.isRaceMessageCurrent(message.raceId)) this.handleRemoteFinish(rival, message);
         break;
-      case "race-dnf":
-        if (!this.isRaceMessageCurrent(message.raceId)) return;
-        this.remoteDnf = true;
-        this.showResults();
+      }
+      case "race-dnf": {
+        const rival = this.rivals.get(peerId);
+        if (!rival || !this.isRaceMessageCurrent(message.raceId)) return;
+        rival.dnf = true;
+        this.checkAllSettled();
         break;
+      }
     }
   }
 
@@ -647,42 +681,98 @@ export class MultiplayerScene extends Phaser.Scene {
       ready: true,
       sentAt: Date.now(),
     });
-    this.tryScheduleRace();
+    this.refreshLobby();
+    if (this.lobbyPeerIds().length >= MAX_RACE_PARTICIPANTS - 1) this.tryScheduleRace();
+  }
+
+  /** Jogadores do lobby ainda ativos, em ordem estável (o menor id é o anfitrião). */
+  private lobbyPeerIds(): string[] {
+    const now = Date.now();
+    this.lobbyPeers.forEach((seenAt, peerId) => {
+      if (now - seenAt > LOBBY_PEER_TTL_MS) this.lobbyPeers.delete(peerId);
+    });
+    return [...this.lobbyPeers.keys()].sort((a, b) => a.localeCompare(b));
+  }
+
+  private isLobbyHost(): boolean {
+    return this.lobbyPeerIds().every((peerId) => this.localPeerId.localeCompare(peerId) < 0);
+  }
+
+  private refreshLobby(): void {
+    if (this.phase !== "lobby") return;
+    const others = this.lobbyPeerIds();
+    const players = [this.localPeerId, ...others].slice(0, MAX_RACE_PARTICIPANTS);
+    this.peersText?.setText(
+      `JOGADORES ${players.length}/${MAX_RACE_PARTICIPANTS}\n` +
+        players.map((id) => (id === this.localPeerId ? `${id} (você)` : id)).join("\n"),
+    );
+    if (this.preparedRaceId) return;
+    if (others.length === 0) {
+      this.updateSignalingStatus(this.lastSignalingState);
+    } else if (players.length < MIN_RACE_PARTICIPANTS) {
+      this.statusText?.setText("Aguardando jogadores...").setColor("#FFD37C");
+    } else if (this.isLobbyHost()) {
+      this.statusText?.setText("Você é o anfitrião: ENTER / A para largar").setColor("#7CFCEA");
+    } else {
+      this.statusText?.setText("Aguardando o anfitrião iniciar...").setColor("#7CFCEA");
+    }
+  }
+
+  private setupRivals(peerIds: string[]): void {
+    this.rivals.clear();
+    peerIds.forEach((peerId) => {
+      this.rivals.set(peerId, {
+        peerId,
+        lastSequence: -1,
+        lastSentAt: 0,
+        lastCredits: 0,
+        checkpointReached: false,
+        dnf: false,
+        left: false,
+      });
+    });
   }
 
   private tryScheduleRace(): void {
     if (
       this.phase !== "lobby" ||
-      !this.opponentPeerId ||
-      !this.remoteReady ||
       this.preparedRaceId ||
       Date.now() < this.nextStartAttemptAt ||
-      this.localPeerId.localeCompare(this.opponentPeerId) >= 0
+      !this.isLobbyHost()
     ) {
       return;
     }
+    const others = this.lobbyPeerIds().slice(0, MAX_RACE_PARTICIPANTS - 1);
+    if (others.length + 1 < MIN_RACE_PARTICIPANTS) return;
     const raceId = randomToken(12);
     this.preparedRaceId = raceId;
-    this.statusText?.setText("Aguardando confirmação do oponente...").setColor("#FFD37C");
+    this.coordinatorId = this.localPeerId;
+    this.raceReadyPeers.clear();
+    this.setupRivals(others);
+    this.statusText?.setText("Aguardando confirmação dos jogadores...").setColor("#FFD37C");
     this.mesh?.broadcast({
       type: "race-prepare",
       protocolVersion: MULTIPLAYER_PROTOCOL_VERSION,
       raceId,
       sentAt: Date.now(),
+      participants: [this.localPeerId, ...others],
     });
     this.armStartHandshakeTimeout(raceId);
   }
 
-  private handleRacePrepare(peerId: string, raceId: string): void {
+  private handleRacePrepare(peerId: string, raceId: string, participants: string[]): void {
     if (
       this.phase !== "lobby" ||
-      !this.remoteReady ||
-      peerId !== this.opponentPeerId ||
+      this.preparedRaceId ||
+      participants[0] !== peerId ||
+      !participants.includes(this.localPeerId) ||
       peerId.localeCompare(this.localPeerId) >= 0
     ) {
       return;
     }
     this.preparedRaceId = raceId;
+    this.coordinatorId = peerId;
+    this.setupRivals(participants.filter((id) => id !== this.localPeerId));
     this.statusText?.setText("Pronto. Aguardando confirmação da largada...").setColor("#7CFCEA");
     this.mesh?.broadcast({
       type: "race-ready",
@@ -697,11 +787,13 @@ export class MultiplayerScene extends Phaser.Scene {
     if (
       this.phase !== "lobby" ||
       raceId !== this.preparedRaceId ||
-      peerId !== this.opponentPeerId ||
-      this.localPeerId.localeCompare(peerId) >= 0
+      this.coordinatorId !== this.localPeerId ||
+      !this.rivals.has(peerId)
     ) {
       return;
     }
+    this.raceReadyPeers.add(peerId);
+    if (this.raceReadyPeers.size < this.rivals.size) return;
     this.clearStartHandshakeTimer();
     const startAt = Date.now() + START_COUNTDOWN_MS;
     this.mesh?.broadcast({
@@ -717,12 +809,12 @@ export class MultiplayerScene extends Phaser.Scene {
     if (
       this.phase !== "lobby" ||
       raceId !== this.preparedRaceId ||
-      peerId !== this.opponentPeerId ||
-      peerId.localeCompare(this.localPeerId) >= 0
+      peerId !== this.coordinatorId ||
+      peerId === this.localPeerId
     ) {
       return;
     }
-    const localStartAt = remoteStartAt + (this.remoteClockOffsetMs ?? 0);
+    const localStartAt = remoteStartAt + (this.clockOffsets.get(peerId) ?? 0);
     const leadTime = localStartAt - Date.now();
     if (leadTime < START_MIN_LEAD_MS || leadTime > START_MAX_LEAD_MS) {
       this.failStartHandshake("Largada rejeitada por horário inconsistente.");
@@ -736,7 +828,7 @@ export class MultiplayerScene extends Phaser.Scene {
     this.clearStartHandshakeTimer();
     this.startHandshakeTimer = this.time.delayedCall(START_HANDSHAKE_TIMEOUT_MS, () => {
       if (this.phase === "lobby" && this.preparedRaceId === raceId) {
-        this.failStartHandshake("Oponente não confirmou a largada. Tentando novamente...");
+        this.failStartHandshake("Nem todos confirmaram a largada. Tente novamente.");
       }
     });
   }
@@ -749,7 +841,9 @@ export class MultiplayerScene extends Phaser.Scene {
   private failStartHandshake(message: string): void {
     this.clearStartHandshakeTimer();
     this.preparedRaceId = undefined;
-    this.remoteReady = false;
+    this.coordinatorId = undefined;
+    this.raceReadyPeers.clear();
+    this.rivals.clear();
     this.nextStartAttemptAt = Date.now() + 2_000;
     this.statusText?.setText(message).setColor("#FFD37C");
   }
@@ -809,13 +903,15 @@ export class MultiplayerScene extends Phaser.Scene {
     body.setAllowGravity(false);
     this.player.sprite.setVelocity(0, 0);
 
-    this.opponentSprite = this.add
-      .sprite(this.raceSpawn.x - 40, this.raceSpawn.y, ALEX_DASH_TEXTURE_KEY)
-      .setOrigin(0.5, 1)
-      .setTint(0xff67d4)
-      .setAlpha(0.68)
-      .setDepth(19); // atrás de Alex: o rival não cobre o jogador na largada
-    this.opponentSprite.anims.play(alexRunAnimationKey(ALEX_DASH_TEXTURE_KEY), true);
+    [...this.rivals.values()].forEach((rival, index) => {
+      rival.sprite = this.add
+        .sprite(this.raceSpawn.x - 40 * (index + 1), this.raceSpawn.y, ALEX_DASH_TEXTURE_KEY)
+        .setOrigin(0.5, 1)
+        .setTint(RIVAL_TINTS[index % RIVAL_TINTS.length])
+        .setAlpha(0.68)
+        .setDepth(19); // atrás de Alex: os rivais não cobrem o jogador na largada
+      rival.sprite.anims.play(alexRunAnimationKey(ALEX_DASH_TEXTURE_KEY), true);
+    });
 
     this.createRaceHud();
   }
@@ -843,7 +939,7 @@ export class MultiplayerScene extends Phaser.Scene {
       .setScrollFactor(0)
       .setDepth(1001);
     this.opponentText = this.add
-      .text(this.scale.width - 24, 18, "OPONENTE 0%", textStyle("#ff67d4", "18px"))
+      .text(this.scale.width - 24, 10, "", { ...textStyle("#ff67d4", "15px"), align: "right" })
       .setOrigin(1, 0)
       .setScrollFactor(0)
       .setDepth(1001);
@@ -973,10 +1069,12 @@ export class MultiplayerScene extends Phaser.Scene {
   private handleLocalFinish(): void {
     if (this.phase !== "racing" || this.localResult || this.localDnf) return;
     const rawTimeMs = Math.max(0, Date.now() - this.raceStartAt);
-    if (this.remoteResult && rawTimeMs > this.remoteResult.rawTimeMs + SECOND_PLAYER_LIMIT_MS) {
+    const firstFinish = this.firstFinishRawMs();
+    if (firstFinish !== undefined && rawTimeMs > firstFinish + SECOND_PLAYER_LIMIT_MS) {
       this.localDnf = true;
+      this.freezePlayer();
       this.broadcastDnf();
-      this.showResults();
+      this.checkAllSettled();
       return;
     }
     this.localResult = { rawTimeMs, credits: this.collectedCredits.size };
@@ -993,41 +1091,63 @@ export class MultiplayerScene extends Phaser.Scene {
       deadlineAt: this.finishDeadlineAt,
     });
 
-    if (this.remoteResult || this.remoteDnf) this.showResults();
-    else this.flashRaceMessage("VOCÊ TERMINOU — 20 S PARA O OPONENTE");
+    this.flashRaceMessage("VOCÊ TERMINOU — AGUARDANDO RIVAIS");
+    this.checkAllSettled();
   }
 
-  private handleRemoteFinish(message: RaceFinishMessage): void {
+  private handleRemoteFinish(rival: Rival, message: RaceFinishMessage): void {
     if (this.phase !== "racing" && this.phase !== "countdown") return;
-    if (this.remoteResult || this.remoteDnf) return;
-    const convertedDeadline = message.deadlineAt + (this.remoteClockOffsetMs ?? 0);
+    if (rival.result || rival.dnf || rival.left) return;
+    const convertedDeadline = message.deadlineAt + (this.clockOffsets.get(rival.peerId) ?? 0);
     const expectedDeadline =
       this.finishDeadlineAt ?? this.raceStartAt + message.rawTimeMs + SECOND_PLAYER_LIMIT_MS;
     const elapsedNow = Math.max(0, Date.now() - this.raceStartAt);
     if (
       message.credits > TILED_MULTIPLAYER_CREDIT_COUNT ||
-      message.credits < this.lastRemoteCredits ||
+      message.credits < rival.lastCredits ||
       message.rawTimeMs < MIN_PLAUSIBLE_RACE_TIME_MS ||
       message.rawTimeMs > MAX_RACE_DURATION_MS ||
       message.rawTimeMs > elapsedNow + FINISH_CONSISTENCY_TOLERANCE_MS ||
       Math.abs(convertedDeadline - expectedDeadline) > FINISH_CONSISTENCY_TOLERANCE_MS ||
-      (this.remoteTarget !== undefined && this.remoteTarget.x < this.raceEndX - SCREEN_WIDTH * 2)
+      (rival.target !== undefined && rival.target.x < this.raceEndX - SCREEN_WIDTH * 2)
     ) {
       console.warn("race-finish rejeitado por valores inconsistentes", message);
       return;
     }
-    if (this.localResult && message.rawTimeMs > this.localResult.rawTimeMs + SECOND_PLAYER_LIMIT_MS) {
-      this.remoteDnf = true;
-      this.showResults();
+    const firstFinish = this.firstFinishRawMs();
+    if (firstFinish !== undefined && message.rawTimeMs > firstFinish + SECOND_PLAYER_LIMIT_MS) {
+      rival.dnf = true;
+      this.checkAllSettled();
       return;
     }
-    this.remoteResult = {
+    rival.result = {
       rawTimeMs: Math.max(0, message.rawTimeMs),
       credits: Phaser.Math.Clamp(Math.floor(message.credits), 0, TILED_MULTIPLAYER_CREDIT_COUNT),
     };
+    const firstToFinish = this.finishDeadlineAt === undefined;
     this.finishDeadlineAt ??= convertedDeadline;
-    if (this.localResult || this.localDnf) this.showResults();
-    else this.flashRaceMessage("OPONENTE TERMINOU — VOCÊ TEM 20 S");
+    if (!this.localResult && !this.localDnf) {
+      this.flashRaceMessage(firstToFinish ? `${rival.peerId} TERMINOU — VOCÊ TEM 20 S` : `${rival.peerId} TERMINOU`);
+    }
+    this.checkAllSettled();
+  }
+
+  private firstFinishRawMs(): number | undefined {
+    const times = [this.localResult, ...[...this.rivals.values()].map((rival) => rival.result)]
+      .filter((result): result is RaceResult => result !== undefined)
+      .map((result) => result.rawTimeMs);
+    return times.length ? Math.min(...times) : undefined;
+  }
+
+  /** Resultado só aparece quando todos chegaram, abandonaram ou estouraram o limite. */
+  private checkAllSettled(): void {
+    if (this.phase !== "racing" && this.phase !== "countdown") return;
+    if (!this.localResult && !this.localDnf) return;
+    if ([...this.rivals.values()].every((rival) => rival.result || rival.dnf || rival.left)) {
+      this.showResults();
+    } else if (this.localDnf) {
+      this.flashRaceMessage("DNF — AGUARDANDO RIVAIS");
+    }
   }
 
   private checkFinishDeadline(): void {
@@ -1036,11 +1156,13 @@ export class MultiplayerScene extends Phaser.Scene {
       this.localDnf = true;
       this.freezePlayer();
       this.broadcastDnf();
-    } else if (this.localResult && !this.remoteResult) {
-      if (Date.now() < this.finishDeadlineAt + RESULT_NETWORK_GRACE_MS) return;
-      this.remoteDnf = true;
     }
-    this.showResults();
+    if (Date.now() >= this.finishDeadlineAt + RESULT_NETWORK_GRACE_MS) {
+      this.rivals.forEach((rival) => {
+        if (!rival.result && !rival.left) rival.dnf = true;
+      });
+    }
+    this.checkAllSettled();
   }
 
   private showResults(): void {
@@ -1048,41 +1170,46 @@ export class MultiplayerScene extends Phaser.Scene {
     this.phase = "finished";
     this.freezePlayer();
 
-    const header = `${"".padEnd(8)}  ${"BRUTO".padEnd(9)}  ${"CR".padEnd(5)}  AJUSTADO`;
-    const localLine = this.formatResultLine("VOCÊ", this.localResult, this.localDnf);
-    const remoteLine = this.formatResultLine("OPONENTE", this.remoteResult, this.remoteDnf);
-    this.showResultOverlay(this.calculateVerdict(), [header, localLine, remoteLine].join("\n"));
+    const entries: ResultEntry[] = [
+      { label: "VOCÊ", result: this.localResult, dnf: this.localDnf, left: false },
+      ...[...this.rivals.values()].map((rival) => ({
+        label: rival.peerId,
+        result: rival.result,
+        dnf: rival.dnf,
+        left: rival.left,
+      })),
+    ];
+    const ranked = [...entries].sort(compareEntries);
+    const header = `${"".padEnd(3)}${"".padEnd(12)}  ${"BRUTO".padEnd(9)}  ${"CR".padEnd(5)}  AJUSTADO`;
+    const lines = ranked.map((entry) => this.formatResultLine(rankOf(entry, entries), entry));
+    this.showResultOverlay(this.calculateVerdict(entries), [header, ...lines].join("\n"));
   }
 
-  private calculateVerdict(): string {
-    if (this.localDnf) return "DERROTA — DNF";
-    if (this.remoteDnf) return "VITÓRIA — OPONENTE DNF";
-    if (!this.localResult || !this.remoteResult) return "RESULTADO INCOMPLETO";
-
-    const localAdjusted = adjustedTime(this.localResult);
-    const remoteAdjusted = adjustedTime(this.remoteResult);
-    if (localAdjusted !== remoteAdjusted) return localAdjusted < remoteAdjusted ? "VITÓRIA" : "DERROTA";
-    if (this.localResult.credits !== this.remoteResult.credits) {
-      return this.localResult.credits > this.remoteResult.credits ? "VITÓRIA" : "DERROTA";
-    }
-    if (this.localResult.rawTimeMs !== this.remoteResult.rawTimeMs) {
-      return this.localResult.rawTimeMs < this.remoteResult.rawTimeMs ? "VITÓRIA" : "DERROTA";
-    }
-    return "EMPATE";
+  private calculateVerdict(entries: ResultEntry[]): string {
+    const local = entries[0];
+    if (local.dnf || !local.result) return "DERROTA — DNF";
+    const rank = rankOf(local, entries);
+    const tied = entries.some((entry) => entry !== local && compareEntries(entry, local) === 0);
+    if (rank === 1) return tied ? "EMPATE" : "VITÓRIA";
+    if (rank === entries.length && !tied) return "DERROTA";
+    return `${rank}º LUGAR`;
   }
 
   /** Colunas de largura fixa: a fonte é monoespaçada e as linhas ficam alinhadas. */
-  private formatResultLine(label: string, result: RaceResult | undefined, dnf: boolean): string {
-    if (dnf || !result) return `${label.padEnd(8)}  DNF`;
-    const credits = `${String(result.credits).padStart(2)} cr`;
-    return `${label.padEnd(8)}  ${formatTime(result.rawTimeMs)}  ${credits}  ${formatTime(adjustedTime(result))}`;
+  private formatResultLine(rank: number | undefined, entry: ResultEntry): string {
+    const position = (rank === undefined ? "-" : `${rank}º`).padEnd(3);
+    const label = entry.label.padEnd(12);
+    if (entry.left) return `${position}${label}  SAIU`;
+    if (entry.dnf || !entry.result) return `${position}${label}  DNF`;
+    const credits = `${String(entry.result.credits).padStart(2)} cr`;
+    return `${position}${label}  ${formatTime(entry.result.rawTimeMs)}  ${credits}  ${formatTime(adjustedTime(entry.result))}`;
   }
 
   private showDisconnectVictory(): void {
     if (this.phase === "finished") return;
     this.phase = "finished";
     this.freezePlayer();
-    this.showResultOverlay("VITÓRIA", "O oponente desconectou durante a corrida.");
+    this.showResultOverlay("VITÓRIA", "Todos os rivais desconectaram durante a corrida.");
   }
 
   private showResultOverlay(verdict: string, details: string): void {
@@ -1140,12 +1267,12 @@ export class MultiplayerScene extends Phaser.Scene {
     this.snapshotSequence += 1;
   }
 
-  private applyRemoteSnapshot(snapshot: PlayerSnapshotMessage): void {
-    this.lastRemoteSequence = snapshot.sequence;
-    this.lastRemoteSentAt = snapshot.sentAt;
-    this.lastRemoteCredits = snapshot.credits;
-    this.remoteCheckpointReached ||= snapshot.checkpointReached;
-    this.remoteTarget = {
+  private applyRemoteSnapshot(rival: Rival, snapshot: PlayerSnapshotMessage): void {
+    rival.lastSequence = snapshot.sequence;
+    rival.lastSentAt = snapshot.sentAt;
+    rival.lastCredits = snapshot.credits;
+    rival.checkpointReached ||= snapshot.checkpointReached;
+    rival.target = {
       x: Phaser.Math.Clamp(snapshot.x, 0, this.raceLength),
       y: Phaser.Math.Clamp(snapshot.y, -500, SCREEN_HEIGHT + 500),
       velocityX: Phaser.Math.Clamp(snapshot.velocityX, -OPPONENT_MAX_LEAD_SPEED, OPPONENT_MAX_LEAD_SPEED),
@@ -1155,16 +1282,16 @@ export class MultiplayerScene extends Phaser.Scene {
     };
   }
 
-  private isSnapshotConsistent(snapshot: PlayerSnapshotMessage): boolean {
+  private isSnapshotConsistent(rival: Rival, snapshot: PlayerSnapshotMessage): boolean {
     if (!this.isRaceMessageCurrent(snapshot.raceId)) return false;
     if (this.phase !== "countdown" && this.phase !== "racing") return false;
-    if (snapshot.sequence <= this.lastRemoteSequence || snapshot.sentAt < this.lastRemoteSentAt) return false;
-    if (!this.isRemoteTimestampCurrent(snapshot.sentAt)) return false;
+    if (snapshot.sequence <= rival.lastSequence || snapshot.sentAt < rival.lastSentAt) return false;
+    if (!this.isRemoteTimestampCurrent(rival.peerId, snapshot.sentAt)) return false;
     if (snapshot.x < -64 || snapshot.x > this.raceLength + SCREEN_WIDTH) return false;
     if (snapshot.y < -500 || snapshot.y > SCREEN_HEIGHT + 500) return false;
-    if (snapshot.credits > TILED_MULTIPLAYER_CREDIT_COUNT || snapshot.credits < this.lastRemoteCredits) return false;
-    if (this.remoteCheckpointReached && !snapshot.checkpointReached) return false;
-    if (snapshot.finished && !this.remoteResult) return false;
+    if (snapshot.credits > TILED_MULTIPLAYER_CREDIT_COUNT || snapshot.credits < rival.lastCredits) return false;
+    if (rival.checkpointReached && !snapshot.checkpointReached) return false;
+    if (snapshot.finished && !rival.result) return false;
     return true;
   }
 
@@ -1206,45 +1333,44 @@ export class MultiplayerScene extends Phaser.Scene {
     }
   }
 
-  private updateRemoteClock(remoteSentAt: number): void {
+  private updateRemoteClock(peerId: string, remoteSentAt: number): void {
     const candidate = Date.now() - remoteSentAt;
+    const current = this.clockOffsets.get(peerId);
     // O menor valor observado reduz a parcela de latencia de rede da estimativa.
-    this.remoteClockOffsetMs =
-      this.remoteClockOffsetMs === undefined ? candidate : Math.min(this.remoteClockOffsetMs, candidate);
+    this.clockOffsets.set(peerId, current === undefined ? candidate : Math.min(current, candidate));
   }
 
-  private isRemoteTimestampCurrent(remoteTimestamp: number): boolean {
-    if (this.remoteClockOffsetMs === undefined) return true;
-    return Math.abs(remoteTimestamp + this.remoteClockOffsetMs - Date.now()) <= 5_000;
+  private isRemoteTimestampCurrent(peerId: string, remoteTimestamp: number): boolean {
+    const offset = this.clockOffsets.get(peerId);
+    if (offset === undefined) return true;
+    return Math.abs(remoteTimestamp + offset - Date.now()) <= 5_000;
   }
 
-  private updateOpponent(delta: number): void {
-    if (!this.opponentSprite || !this.remoteTarget) return;
+  private updateRival(rival: Rival, delta: number): void {
+    const sprite = rival.sprite;
+    const target = rival.target;
+    if (!sprite || !target || rival.left) return;
     const interpolation = Math.min(1, delta / 80);
     // Projeta o snapshot pela velocidade recebida para compensar o atraso de rede.
-    const leadSeconds = Math.min(OPPONENT_MAX_LEAD_MS, Date.now() - this.remoteTarget.receivedAt) / 1000;
-    const targetX = Phaser.Math.Clamp(
-      this.remoteTarget.x + this.remoteTarget.velocityX * leadSeconds,
-      0,
-      this.raceLength,
-    );
-    this.opponentSprite.x = Phaser.Math.Linear(this.opponentSprite.x, targetX, interpolation);
-    this.opponentSprite.y = Phaser.Math.Linear(this.opponentSprite.y, this.remoteTarget.y, interpolation);
-    this.opponentSprite.setAlpha(this.remoteTarget.state === "dead" ? 0.25 : 0.68);
-    const state = this.remoteTarget.state;
+    const leadSeconds = Math.min(OPPONENT_MAX_LEAD_MS, Date.now() - target.receivedAt) / 1000;
+    const targetX = Phaser.Math.Clamp(target.x + target.velocityX * leadSeconds, 0, this.raceLength);
+    sprite.x = Phaser.Math.Linear(sprite.x, targetX, interpolation);
+    sprite.y = Phaser.Math.Linear(sprite.y, target.y, interpolation);
+    sprite.setAlpha(target.state === "dead" ? 0.25 : 0.68);
+    const state = target.state;
     const oneShot = state === "sliding" || state === "dead";
-    if (state !== this.opponentVisualState) {
+    if (state !== rival.visualState) {
       const key =
         state === "sliding" ? alexSlideAnimationKey(ALEX_DASH_TEXTURE_KEY)
         : state === "attacking" ? alexAttackAnimationKey(ALEX_DASH_TEXTURE_KEY)
         : state === "dead" ? alexHurtAnimationKey(ALEX_DASH_TEXTURE_KEY)
         : alexRunAnimationKey(ALEX_DASH_TEXTURE_KEY);
-      this.opponentSprite.anims.play(key, true);
-    } else if (!oneShot && !this.opponentSprite.anims.isPlaying) {
+      sprite.anims.play(key, true);
+    } else if (!oneShot && !sprite.anims.isPlaying) {
       // O golpe terminou e o estado ainda não mudou: volta à corrida.
-      this.opponentSprite.anims.play(alexRunAnimationKey(ALEX_DASH_TEXTURE_KEY), true);
+      sprite.anims.play(alexRunAnimationKey(ALEX_DASH_TEXTURE_KEY), true);
     }
-    this.opponentVisualState = this.remoteTarget.state;
+    rival.visualState = state;
   }
 
   private updateCamera(): void {
@@ -1261,16 +1387,20 @@ export class MultiplayerScene extends Phaser.Scene {
 
   private updateRaceHud(): void {
     const elapsed = this.localResult?.rawTimeMs ?? Math.max(0, Date.now() - this.raceStartAt);
-    const deadlineSuffix =
-      this.finishDeadlineAt && !(this.localResult && this.remoteResult)
-        ? `  |  LIMITE ${Math.max(0, Math.ceil((this.finishDeadlineAt - Date.now()) / 1000))}s`
-        : "";
+    const deadlineSuffix = this.finishDeadlineAt
+      ? `  |  LIMITE ${Math.max(0, Math.ceil((this.finishDeadlineAt - Date.now()) / 1000))}s`
+      : "";
     this.timerText?.setText(`${formatTime(elapsed)}${deadlineSuffix}`);
-    const remoteProgress = this.remoteTarget
-      ? Phaser.Math.Clamp(Math.floor((this.remoteTarget.x / this.raceEndX) * 100), 0, 100)
-      : 0;
-    const remoteCredits = this.remoteTarget?.credits ?? 0;
-    this.opponentText?.setText(`OPONENTE ${remoteProgress}% | ${remoteCredits} cr`);
+    const rivalLines = [...this.rivals.values()].map((rival) => {
+      if (rival.left) return `${rival.peerId} SAIU`;
+      if (rival.dnf) return `${rival.peerId} DNF`;
+      if (rival.result) return `${rival.peerId} CHEGOU | ${rival.result.credits} cr`;
+      const progress = rival.target
+        ? Phaser.Math.Clamp(Math.floor((rival.target.x / this.raceEndX) * 100), 0, 100)
+        : 0;
+      return `${rival.peerId} ${progress}% | ${rival.target?.credits ?? 0} cr`;
+    });
+    this.opponentText?.setText(rivalLines.join("\n"));
   }
 
   private flashRaceMessage(message: string): void {
@@ -1287,13 +1417,14 @@ export class MultiplayerScene extends Phaser.Scene {
   }
 
   private updateSignalingStatus(state: SignalingState): void {
-    if (this.phase !== "lobby" || this.opponentPeerId) return;
+    this.lastSignalingState = state;
+    if (this.phase !== "lobby" || this.lobbyPeers.size > 0) return;
     switch (state) {
       case "connecting":
         this.statusText?.setText("Conectando ao servidor...").setColor("#FFD37C");
         break;
       case "open":
-        this.statusText?.setText("Servidor conectado. Aguardando oponente...").setColor("#7CFCEA");
+        this.statusText?.setText("Servidor conectado. Aguardando jogadores...").setColor("#7CFCEA");
         break;
       case "closed":
         this.statusText?.setText("Servidor desconectado. Reconectando...").setColor("#FFD37C");
@@ -1329,6 +1460,24 @@ export class MultiplayerScene extends Phaser.Scene {
 
 function adjustedTime(result: RaceResult): number {
   return Math.max(0, result.rawTimeMs - Math.min(result.credits * 500, 10_000));
+}
+
+/** Tempo ajustado, depois mais créditos, depois tempo bruto; DNF/SAIU por último. */
+function compareEntries(a: ResultEntry, b: ResultEntry): number {
+  const aResult = a.dnf || a.left ? undefined : a.result;
+  const bResult = b.dnf || b.left ? undefined : b.result;
+  if (!aResult || !bResult) return (aResult ? 0 : 1) - (bResult ? 0 : 1);
+  return (
+    adjustedTime(aResult) - adjustedTime(bResult) ||
+    bResult.credits - aResult.credits ||
+    aResult.rawTimeMs - bResult.rawTimeMs
+  );
+}
+
+/** Posição com empates dividindo o lugar; undefined para quem não terminou. */
+function rankOf(entry: ResultEntry, entries: ResultEntry[]): number | undefined {
+  if (entry.dnf || entry.left || !entry.result) return undefined;
+  return 1 + entries.filter((other) => compareEntries(other, entry) < 0).length;
 }
 
 function formatTime(milliseconds: number): string {
