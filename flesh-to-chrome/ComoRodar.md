@@ -1,6 +1,6 @@
 # Como rodar Flesh to Chrome
 
-Este documento explica como instalar e executar o jogo, iniciar o multiplayer e conectar dois jogadores no mesmo computador, na mesma rede local ou em redes diferentes.
+Este documento explica como instalar e executar o jogo, iniciar o multiplayer e conectar de 2 a 4 jogadores no mesmo computador, na mesma rede local ou em redes diferentes.
 
 ## 1. Pré-requisitos
 
@@ -64,38 +64,38 @@ Os arquivos finais serão criados na pasta `dist/`. Eles precisam ser publicados
 
 ## 5. Como funciona o multiplayer
 
-O multiplayer é uma corrida para dois jogadores. O servidor WebSocket apresenta os jogadores da mesma sala e o WebRTC estabelece a comunicação da partida.
+O multiplayer é uma corrida para 2 a 4 jogadores. O servidor WebSocket apresenta os jogadores da mesma sala e o WebRTC estabelece a comunicação da partida.
 
 O comando de desenvolvimento utiliza:
 
 | Serviço | Porta padrão | Função |
 | --- | ---: | --- |
 | Jogo/Parcel | `1234` | Entrega a página e os assets do jogo |
-| Sinalização WebSocket | `8080` | Encontra e conecta os dois jogadores |
+| Sinalização WebSocket | `8080` | Encontra e conecta os jogadores da sala |
 
 O servidor de sinalização não transmite continuamente o gameplay. Depois da negociação, os navegadores tentam se comunicar diretamente. Em algumas redes, o tráfego precisa passar por um servidor TURN.
 
 ## 6. Testar o multiplayer no mesmo computador
 
-Para um teste rápido em duas abas do mesmo navegador, inicie somente o jogo:
+Para um teste rápido em duas a quatro abas do mesmo navegador, inicie somente o jogo:
 
 ```bash
 npm run dev
 ```
 
-Abra a mesma URL nas duas abas:
+Abra a mesma URL em cada aba:
 
 ```text
 http://localhost:1234/?signal=local&room=TESTE
 ```
 
-O parâmetro `signal=local` utiliza `BroadcastChannel` e dispensa o servidor WebSocket. As duas abas devem usar exatamente o mesmo valor de `room`.
+O parâmetro `signal=local` utiliza `BroadcastChannel` e dispensa o servidor WebSocket. Todas as abas devem usar exatamente o mesmo valor de `room`.
 
 Esse modo serve apenas para testes no mesmo navegador e no mesmo dispositivo. Ele não conecta computadores diferentes.
 
 ## 7. Jogar em dispositivos na mesma rede
 
-Os dois dispositivos devem estar conectados à mesma rede local, por cabo ou Wi-Fi.
+Os dispositivos devem estar conectados à mesma rede local, por cabo ou Wi-Fi.
 
 ### 7.1. No computador anfitrião
 
@@ -117,10 +117,11 @@ Abra o endereço que utiliza o IP da rede local. Para gerar um convite válido, 
 
 1. No menu principal, selecione **Multiplayer**.
 2. Aguarde a entrada no lobby.
-3. Selecione **Copiar convite para o oponente**.
-4. Envie o link copiado ao segundo jogador.
-5. O convidado deve abrir o link completo no navegador.
-6. Quando os dois jogadores estiverem conectados, a largada será sincronizada automaticamente.
+3. Selecione **Copiar convite da sala**.
+4. Envie o link copiado para até três outros jogadores.
+5. Cada convidado deve abrir o link completo no navegador.
+6. O lobby mostra `JOGADORES n/4`. Com pelo menos 2 jogadores, o anfitrião (indicado no lobby) inicia a corrida com **ENTER / A**.
+7. Com 4 jogadores conectados, a largada começa automaticamente. Um 5º jogador recebe "sala cheia".
 
 O link contém um identificador semelhante a:
 
@@ -202,7 +203,7 @@ As variáveis aceitas pelo servidor são:
 | `TURN_URL` | não definido | Endereço do servidor TURN |
 | `TURN_USERNAME` | não definido | Usuário TURN |
 | `TURN_CREDENTIAL` | não definido | Senha/credencial TURN |
-| `MAX_PEERS_PER_ROOM` | `2` | Limite de jogadores por sala |
+| `MAX_PEERS_PER_ROOM` | `4` | Limite de jogadores por sala (o jogo nunca larga com mais de 4) |
 
 Se `SIGNALING_PORT` for diferente de `8080`, informe o endereço completo ao abrir o jogo, por exemplo `?signal=ws://IP_DO_HOST:9090/ws`. A variável `GAME_PORT` é usada pelo servidor de sinalização para mostrar o endereço no terminal; para mudar de fato a porta do Parcel, também é necessário iniciar o jogo com a opção `--port` correspondente.
 
@@ -235,9 +236,9 @@ Não armazene credenciais TURN reais no repositório.
 - Teste se `http://IP_DO_HOST:1234` abre no segundo dispositivo.
 - Verifique firewall, isolamento do Wi-Fi e redirecionamento da porta `1234`.
 
-### O jogo abre, mas fica aguardando oponente
+### O jogo abre, mas fica aguardando jogadores
 
-- Confirme que os dois links possuem o mesmo parâmetro `room`.
+- Confirme que todos os links possuem o mesmo parâmetro `room`.
 - Verifique a sinalização em:
 
 ```text

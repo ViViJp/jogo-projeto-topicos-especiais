@@ -311,7 +311,7 @@ Na descida, glitches neurológicos provocados pela integração dos implantes co
 
 Completar toda a cadeia leva ao **Final Flesh**: Alex retorna humano à família, embora carregue cicatrizes e sequelas físicas. Falhar definitivamente em recuperar um glitch interrompe a cadeia e leva ao **Hollow**, no qual ele retorna parcialmente mecanizado e emocionalmente incapaz de se reconectar.
 
-O multiplayer é separado da campanha. Ele reutiliza o moveset completo em uma corrida competitiva de dois jogadores, sem PvP direto, na qual o resultado combina tempo e créditos. A loja cosmética e a monetização simulada são opcionais e só entram se houver tempo após a estabilização do núcleo do projeto.
+O multiplayer é separado da campanha. Ele reutiliza o moveset completo em uma corrida competitiva de 2 a 4 jogadores, sem PvP direto, na qual o resultado combina tempo e créditos. A loja cosmética e a monetização simulada são opcionais e só entram se houver tempo após a estabilização do núcleo do projeto.
 
 ---
 
@@ -363,7 +363,7 @@ A descida mantém os mesmos mapas-base e direção horizontal, mas utiliza recor
 
 Fases concluídas não podem ser livremente selecionadas para replay durante a campanha. O jogador pode reiniciar apenas a fase atual, utilizar o retry especial da descida ou retornar aos setores quando a própria narrativa exige.
 
-O multiplayer utiliza uma pista própria para dois jogadores. Os créditos são individuais, o cronômetro continua durante mortes e o vencedor é definido por tempo ajustado após bônus de coleta. O modo não altera save, finais ou progressão da campanha.
+O multiplayer utiliza uma pista própria para 2 a 4 jogadores. Os créditos são individuais, o cronômetro continua durante mortes e o vencedor é definido por tempo ajustado após bônus de coleta. O modo não altera save, finais ou progressão da campanha.
 
 ---
 
@@ -1365,7 +1365,7 @@ Créditos não consolidados são perdidos e reaparecem no mapa.
 
 Corrida competitiva simultânea:
 
-- 2 jogadores;
+- 2 a 4 jogadores (mínimo de 2 para largar);
 - pista própria;
 - sem colisão;
 - sem PvP;
@@ -1373,13 +1373,21 @@ Corrida competitiva simultânea:
 - duração-alvo ~120 s;
 - 3 checkpoints (a cada ~1/4 da pista).
 
+### Lobby e largada
+
+- a sala aceita até 4 jogadores; o 5º recebe "sala cheia";
+- o anfitrião é o jogador de menor id no lobby;
+- com pelo menos 2 jogadores, o anfitrião larga com ENTER / A;
+- com 4 jogadores a largada é automática;
+- a contagem só começa quando todos os participantes confirmam a largada.
+
 ## 21.2 Créditos
 
 - começam em zero;
 - exclusivos da partida;
 - não entram na campanha;
 - cada jogador possui sua própria cópia lógica;
-- coletar não remove o crédito do adversário.
+- coletar não remove o crédito dos adversários.
 
 ## 21.3 Créditos e morte
 
@@ -1387,7 +1395,7 @@ Créditos coletados permanecem após morte.
 
 Para aquele jogador, não reaparecem.
 
-Para o adversário, continuam disponíveis caso ainda não tenham sido coletados.
+Para os adversários, continuam disponíveis caso ainda não tenham sido coletados.
 
 ## 21.4 Pontuação
 
@@ -1401,8 +1409,8 @@ Valores iniciais:
 
 O vencedor é calculado quando:
 
-- ambos terminarem;
-- ou expirar o limite do segundo jogador.
+- todos terminarem, saírem ou receberem DNF;
+- ou expirar o limite contado a partir do primeiro a terminar.
 
 Terminar primeiro não garante a vitória.
 
@@ -1420,13 +1428,14 @@ Terminar primeiro não garante a vitória.
 
 Quando o primeiro jogador termina:
 
-- começa limite de 20 s para o segundo;
-- se terminar, calcula-se o tempo ajustado dos dois;
-- se não terminar, recebe DNF.
+- começa limite de 20 s para os demais;
+- quem terminar dentro do limite entra no placar pelo tempo ajustado;
+- quem não terminar recebe DNF;
+- o placar final ordena todos os corredores (1º a 4º).
 
 ## 21.7 Desconexão
 
-Desconexão durante a corrida concede vitória automática ao adversário.
+Quem desconecta durante a corrida sai do placar (SAIU) e a corrida continua para os demais. Se todos os adversários desconectarem antes de alguém terminar, o jogador restante vence automaticamente.
 
 ## 21.8 Empate
 
@@ -1712,7 +1721,7 @@ Os valores são referência de produção e podem mudar de acordo com a arte dis
 ## 24.5 Marco 5 — Multiplayer
 
 - pista própria;
-- dois jogadores;
+- 2 a 4 jogadores;
 - sincronização;
 - quatro implantes;
 - três checkpoints;
