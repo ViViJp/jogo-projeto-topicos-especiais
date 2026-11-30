@@ -72,21 +72,16 @@ export interface RaceDnfMessage extends RaceScopedMessage {
   type: "race-dnf";
 }
 
-export interface RematchOfferMessage {
-  type: "rematch-offer";
+export interface RematchSignalMessage {
+  type: "rematch-offer" | "rematch-ack" | "rematch-accept" | "rematch-go" | "rematch-decline";
   protocolVersion: typeof MULTIPLAYER_PROTOCOL_VERSION;
   inviteCode: string;
   matchId: string;
   sentAt: number;
 }
 
-export interface RematchAckMessage {
-  type: "rematch-ack";
-  protocolVersion: typeof MULTIPLAYER_PROTOCOL_VERSION;
-  inviteCode: string;
-  matchId: string;
-  sentAt: number;
-}
+export type RematchOfferMessage = RematchSignalMessage & { type: "rematch-offer" };
+export type RematchAckMessage = RematchSignalMessage & { type: "rematch-ack" };
 
 export type MultiplayerMessage =
   | PeerStateMessage
@@ -96,8 +91,7 @@ export type MultiplayerMessage =
   | RaceStartMessage
   | RaceFinishMessage
   | RaceDnfMessage
-  | RematchOfferMessage
-  | RematchAckMessage;
+  | RematchSignalMessage;
 
 export type WebRtcSignal =
   | { type: "presence"; requestReply: boolean }
@@ -176,6 +170,9 @@ export function isMultiplayerMessage(value: unknown): value is MultiplayerMessag
       return hasValidRaceId(value);
     case "rematch-offer":
     case "rematch-ack":
+    case "rematch-accept":
+    case "rematch-go":
+    case "rematch-decline":
       return isIdentifier(value.inviteCode) && isIdentifier(value.matchId) && isTimestamp(value.sentAt);
     default:
       return false;

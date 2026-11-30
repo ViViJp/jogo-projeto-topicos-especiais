@@ -77,6 +77,26 @@ assert.equal(
 );
 assert.equal(
   protocol.isMultiplayerMessage({
+    type: "rematch-accept",
+    protocolVersion: version,
+    inviteCode: "ABCDE-23456",
+    matchId: raceId,
+    sentAt: now,
+  }),
+  true,
+);
+assert.equal(
+  protocol.isMultiplayerMessage({
+    type: "rematch-go",
+    protocolVersion: version,
+    inviteCode: "ABCDE-23456",
+    matchId: raceId,
+    sentAt: now,
+  }),
+  true,
+);
+assert.equal(
+  protocol.isMultiplayerMessage({
     type: "rematch-offer",
     protocolVersion: version,
     inviteCode: "convite inválido",
@@ -320,6 +340,9 @@ assert.match(syncSource, /MatchService\.finish/);
 assert.match(multiplayerSource, /kind: "finish"/);
 assert.match(multiplayerSource, /rematch-offer/);
 assert.match(multiplayerSource, /rematch-ack/);
+assert.match(multiplayerSource, /rematch-accept/);
+assert.match(multiplayerSource, /rematch-go/);
+assert.match(multiplayerSource, /rematchStillHere/);
 assert.match(multiplayerSource, /showRemoteResult/);
 assert.match(multiplayerSource, /RESULTADO PROVISÓRIO/);
 assert.match(syncSource, /stampRetry/);

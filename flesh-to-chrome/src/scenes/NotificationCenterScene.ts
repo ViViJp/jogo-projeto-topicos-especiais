@@ -7,6 +7,7 @@ import {
   NotificationService,
 } from "../network/NotificationService";
 import { CloudSession } from "../network/CloudSession";
+import { applyNotificationPage, migrationStep, openNotificationCenter } from "../network/notification-pages";
 
 export class NotificationCenterScene extends Phaser.Scene {
   private input$!: InputManager;
@@ -18,6 +19,7 @@ export class NotificationCenterScene extends Phaser.Scene {
   private migrationCursor: string | null = null;
   private migrationAttempts = 0;
   private loadingPage = false;
+  private emptyHops = 0;
   private readonly pageSize = 8;
   private ready = false;
   private lines: Phaser.GameObjects.Text[] = [];
@@ -37,6 +39,13 @@ export class NotificationCenterScene extends Phaser.Scene {
     this.items = [];
     this.preferences = undefined;
     this.selected = 0;
+    const opened = openNotificationCenter();
+    this.page = opened.page;
+    this.nextCursor = opened.nextCursor;
+    this.migrationCursor = opened.migrationCursor;
+    this.migrationAttempts = opened.migrationAttempts;
+    this.loadingPage = opened.loadingPage;
+    this.emptyHops = opened.emptyHops;
     this.lines = [];
     const generation = ++this.loadGeneration;
     this.input$ = new InputManager(this);
@@ -89,13 +98,21 @@ export class NotificationCenterScene extends Phaser.Scene {
       return;
     }
     if (notes.value.migrationPending) {
-      this.migrationCursor = notes.value.migrationCursor || null;
-      this.migrationAttempts += 1;
-      if (this.migrationAttempts > 6) {
-        this.status?.setText("Ainda há avisos antigos sendo organizados. Abra de novo em instantes.").setColor("#FFD37C");
+      const step = migrationStep(
+        this.migrationAttempts,
+        true,
+        notes.value.migrationCursor || null,
+        this.migrationCursor,
+      );
+      if (step.action === "continue") {
+        this.migrationAttempts = step.attempts;
+        this.migrationCursor = step.cursor;
+        this.status?.setText("Organizando avisos antigos...").setColor("#FFD37C");
+        await this.loadCenter(generation);
         return;
       }
-      await this.loadCenter(generation);
+      this.migrationCursor = step.cursor;
+      this.status?.setText("Ainda há avisos antigos sendo organizados. Abra de novo para continuar.").setColor("#FFD37C");
       return;
     }
     this.migrationCursor = null;
@@ -179,26 +196,44 @@ export class NotificationCenterScene extends Phaser.Scene {
       this.render();
       return;
     }
-    if (!this.nextCursor) return;
+    if (!this.nextCursor) {
+      this.status?.setText("Não há mais notificações.").setColor("#8892b0");
+      return;
+    }
+    const generation = this.loadGeneration;
     this.loadingPage = true;
     const notes = await NotificationService.list(this.nextCursor);
+    if (generation !== this.loadGeneration) return;
     this.loadingPage = false;
     if (!this.ready || notes.status !== "ok" || !notes.value) {
       this.status?.setText("Não foi possível carregar a próxima página.").setColor("#ff8a8a");
       return;
     }
-    const before = this.items.length;
-    const previousCursor = this.nextCursor;
-    this.absorb(notes.value.items);
-    this.nextCursor = notes.value.nextCursor;
-    if ((!notes.value.items.length || this.items.length === before) && this.nextCursor && this.nextCursor !== previousCursor) {
-      return this.showMore();
-      if (this.page > 0) this.page -= 1;
-      this.status?.setText("Não há mais notificações nesta página.").setColor("#8892b0");
-      this.render();
+    const step = applyNotificationPage({
+      open: this.ready,
+      items: this.items,
+      page: this.page,
+      pageSize: this.pageSize,
+      cursor: this.nextCursor,
+      hops: this.emptyHops,
+    }, {
+      items: notes.value.items,
+      nextCursor: notes.value.nextCursor,
+      generation,
+      currentGeneration: this.loadGeneration,
+    });
+    if (step.action === "ignore") return;
+    this.items = step.items;
+    this.page = step.page;
+    this.nextCursor = step.cursor;
+    this.emptyHops = step.hops;
+    if (step.action === "follow") {
+      void this.showMore();
       return;
     }
-    this.page = nextPage;
+    if (step.action === "exhausted") {
+      this.status?.setText("Não há mais notificações nesta página.").setColor("#8892b0");
+    }
     this.selected = 0;
     this.render();
   }

@@ -139,29 +139,35 @@ exports.handler = async (event) => {
       if (body.read !== true) return fail(422, "INVALID", "Leitura exige read: true.", requestId);
       const now = new Date().toISOString();
       const noteKey = { pk: userId, sk: `NOTE#${mark[1]}` };
-      const found = await db.send(new GetCommand({ TableName: table, Key: noteKey }));
-      if (!found.Item) {
-        await db.send(new UpdateCommand({
-          TableName: table,
-          Key: noteKey,
-          UpdateExpression: "SET readAt = :now",
-          ConditionExpression: "attribute_exists(pk)",
-          ExpressionAttributeValues: { ":now": now },
-        }));
+      const found = await db.send(new GetCommand({ TableName: table, Key: noteKey, ConsistentRead: true }));
+      if (!found.Item) return fail(404, "NOT_FOUND", "Aviso inexistente.", requestId);
+      let feedSk;
+      try {
+        feedSk = await repairExisting(found.Item);
+      } catch (err) {
+        if (err?.name === "NoteMissing" || cancelled(err)) return fail(404, "NOT_FOUND", "Aviso inexistente.", requestId);
+        throw err;
       }
-      const feedSk = await repairExisting(found.Item);
-      const keys = [...new Set([noteKey.sk, feedSk])];
-      await db.send(new TransactWriteCommand({
-        TransactItems: keys.map((sk) => ({
-          Update: {
-            TableName: table,
-            Key: { pk: userId, sk },
-            UpdateExpression: "SET readAt = :now",
-            ConditionExpression: "attribute_exists(pk)",
-            ExpressionAttributeValues: { ":now": now },
-          },
-        })),
-      }));
+      if (!feedSk) return fail(404, "NOT_FOUND", "Aviso inexistente.", requestId);
+      try {
+        const keys = [...new Set([noteKey.sk, feedSk])];
+        await db.send(new TransactWriteCommand({
+          TransactItems: keys.map((sk) => ({
+            Update: {
+              TableName: table,
+              Key: { pk: userId, sk },
+              UpdateExpression: "SET readAt = :now",
+              ConditionExpression: "attribute_exists(pk)",
+              ExpressionAttributeValues: { ":now": now },
+            },
+          })),
+        }));
+      } catch (err) {
+        if (err?.name !== "TransactionCanceledException" && err?.name !== "ConditionalCheckFailedException") throw err;
+        const again = await db.send(new GetCommand({ TableName: table, Key: noteKey, ConsistentRead: true }));
+        if (!again.Item) return fail(404, "NOT_FOUND", "Aviso inexistente.", requestId);
+        return fail(409, "CONFLICT", "Aviso foi alterado.", requestId);
+      }
       return response(200, { id: mark[1], read: true });
     }
 
@@ -529,7 +535,11 @@ async function putNote(userId, id, category, target, now) {
 }
 
 async function repairNote(userId, id, records) {
-  const existing = await db.send(new GetCommand({ TableName: table, Key: { pk: userId, sk: `NOTE#${id}` } }));
+  const existing = await db.send(new GetCommand({
+    TableName: table,
+    Key: { pk: userId, sk: `NOTE#${id}` },
+    ConsistentRead: true,
+  }));
   if (!existing.Item) {
     const error = new Error("note missing");
     error.name = "NoteMissing";
@@ -539,8 +549,17 @@ async function repairNote(userId, id, records) {
 }
 
 async function repairExisting(note, preferredFeedSk) {
+  if (!note?.pk || !note?.sk || !note?.id) {
+    const error = new Error("note missing");
+    error.name = "NoteMissing";
+    throw error;
+  }
   const feedSk = note.feedSk || preferredFeedSk || `FEED#${note.createdAt}#${note.id}`;
-  const current = await db.send(new GetCommand({ TableName: table, Key: { pk: note.pk, sk: feedSk } }));
+  const current = await db.send(new GetCommand({
+    TableName: table,
+    Key: { pk: note.pk, sk: feedSk },
+    ConsistentRead: true,
+  }));
   if (!current.Item) {
     const ttl = Number.isInteger(note.ttl)
       ? note.ttl
@@ -578,9 +597,22 @@ async function repairExisting(note, preferredFeedSk) {
   return feedSk;
 }
 
+async function saveMigration(userId, cursor, done) {
+  await db.send(new PutCommand({
+    TableName: table,
+    Item: { pk: userId, sk: "MIGRATION", cursor: cursor || null, done: Boolean(done) },
+  }));
+}
+
 async function migrateLegacyNotes(userId, start) {
+  const state = await db.send(new GetCommand({
+    TableName: table,
+    Key: { pk: userId, sk: "MIGRATION" },
+    ConsistentRead: true,
+  }));
+  if (state.Item?.done) return { pending: false, cursor: null };
   const budget = 40;
-  let cursor = start || null;
+  let cursor = start || state.Item?.cursor || null;
   let repaired = 0;
   let pages = 0;
   while (pages < 4 && repaired < budget) {
@@ -588,15 +620,26 @@ async function migrateLegacyNotes(userId, start) {
     pages += 1;
     for (const item of page.items) {
       const feedSk = item.feedSk || `FEED#${item.createdAt}#${item.id}`;
-      const feed = await db.send(new GetCommand({ TableName: table, Key: { pk: userId, sk: feedSk } }));
+      const feed = await db.send(new GetCommand({
+        TableName: table,
+        Key: { pk: userId, sk: feedSk },
+        ConsistentRead: true,
+      }));
       if (feed.Item && item.feedSk === feedSk) continue;
-      if (repaired >= budget) return { pending: true, cursor };
+      if (repaired >= budget) {
+        await saveMigration(userId, cursor, false);
+        return { pending: true, cursor };
+      }
       await repairExisting(item, feedSk);
       repaired += 1;
     }
-    if (!page.lastKey) return { pending: false, cursor: null };
+    if (!page.lastKey) {
+      await saveMigration(userId, null, true);
+      return { pending: false, cursor: null };
+    }
     cursor = page.lastKey;
   }
+  await saveMigration(userId, cursor, false);
   return { pending: Boolean(cursor), cursor };
 }
 

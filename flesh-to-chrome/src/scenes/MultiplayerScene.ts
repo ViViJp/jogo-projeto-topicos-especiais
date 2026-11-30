@@ -71,7 +71,21 @@ import { generatePlaceholderTextures } from "../utils/PlaceholderTextures";
 import { CloudSession } from "../network/CloudSession";
 import { MatchResultSync } from "../network/MatchResultSync";
 import { rematchGate, resultPanelCopy } from "../network/match-labels";
-import { RematchFlow, beginRematch, onRematchAck, tickRematch } from "../network/rematch-flow";
+import {
+  RematchFlow,
+  beginRematch,
+  markRematchMoving,
+  noteGuestAccept,
+  noteGuestJoined,
+  onGuestPresent,
+  onRematchAck,
+  onRematchAccept,
+  onRematchDecline,
+  onRematchGo,
+  receiveRematchOffer,
+  settleCreatedRematch,
+  tickRematch,
+} from "../network/rematch-flow";
 import {
   MatchParticipantResult,
   MatchService,
@@ -153,6 +167,8 @@ export class MultiplayerScene extends Phaser.Scene {
   private rematchMatchId: string | null = null;
   private incomingRematch: string | null = null;
   private rematchFlow: RematchFlow | null = null;
+  private rematchGeneration = 0;
+  private rematchPollInFlight = false;
   private resultTitle?: Phaser.GameObjects.Text;
   private resultBody?: Phaser.GameObjects.Text;
   private resultDetails = "";
@@ -375,7 +391,7 @@ export class MultiplayerScene extends Phaser.Scene {
       void this.offerRematch();
       return;
     }
-    if (this.phase === "finished" && this.rematchFlow?.offer && !this.rematchFlow.acked) {
+    if (this.phase === "finished" && this.rematchFlow?.offer && !this.rematchFlow.moving) {
       this.followRematch(Date.now());
     }
 
@@ -448,6 +464,8 @@ export class MultiplayerScene extends Phaser.Scene {
     this.rematchBusy = false;
     this.incomingRematch = null;
     this.rematchFlow = null;
+    this.rematchGeneration += 1;
+    this.rematchPollInFlight = false;
     this.resultTitle = undefined;
     this.resultBody = undefined;
     this.resultDetails = "";
@@ -848,20 +866,19 @@ export class MultiplayerScene extends Phaser.Scene {
         this.showResults();
         break;
       case "rematch-offer":
-        if (this.phase !== "finished" || !message.inviteCode || !message.matchId) return;
-        if (this.incomingRematch && this.incomingRematch !== message.inviteCode) return;
-        this.incomingRematch = message.inviteCode;
-        this.mesh?.deliver({
-          type: "rematch-ack",
-          protocolVersion: MULTIPLAYER_PROTOCOL_VERSION,
-          inviteCode: message.inviteCode,
-          matchId: message.matchId,
-          sentAt: Date.now(),
-        });
-        this.flashRaceMessage("REVANCHE DISPONÍVEL — ENTER / A PARA ACEITAR");
+        this.receiveRematchOffer(message.matchId, message.inviteCode);
         break;
       case "rematch-ack":
-        this.receiveRematchAck(message.matchId, message.inviteCode);
+        this.receiveRematchReceipt(message.matchId, message.inviteCode);
+        break;
+      case "rematch-accept":
+        this.receiveRematchAccept(message.matchId, message.inviteCode);
+        break;
+      case "rematch-go":
+        this.receiveRematchGo(message.matchId, message.inviteCode);
+        break;
+      case "rematch-decline":
+        this.receiveRematchDecline(message.matchId, message.inviteCode);
         break;
     }
   }
@@ -1436,7 +1453,7 @@ export class MultiplayerScene extends Phaser.Scene {
   }
 
   private async offerRematch(): Promise<void> {
-    if (this.rematchBusy || this.phase !== "finished" || !this.match) return;
+    if (this.rematchBusy || this.phase !== "finished" || !this.match || this.returning) return;
     const gate = rematchGate(this.match);
     if (!gate.allowed) {
       this.flashRaceMessage(gate.reason);
@@ -1448,57 +1465,74 @@ export class MultiplayerScene extends Phaser.Scene {
         this.flashRaceMessage("AGUARDANDO O ANFITRIÃO ABRIR A REVANCHE");
         return;
       }
-      this.acceptRematch(this.incomingRematch);
+      void this.acceptRematch(this.incomingRematch);
       return;
     }
     if (!this.mesh || !this.opponentPeerId) {
       this.flashRaceMessage("REVANCHE INDISPONÍVEL — OPONENTE DESCONECTADO");
       return;
     }
-    if (this.rematchFlow?.offer) {
+    if (this.rematchFlow?.offer && this.rematchFlow.role === "host") {
       this.rematchBusy = true;
       this.rematchFlow = beginRematch(this.rematchFlow, null, Date.now());
-      this.sendRematchOffer();
+      if (this.rematchFlow.action === "resend" || this.rematchFlow.action === "send") this.sendRematchOffer();
       return;
     }
     this.rematchBusy = true;
     if (!this.resultPersisted) this.persistResult();
     const previousMatchId = this.match.id;
+    const generation = this.rematchGeneration;
     const created = await MatchService.create(MatchService.operationId(), "rematch");
-    if (created.status !== "ok" || !created.value?.inviteCode || !created.value.id || created.value.id === previousMatchId) {
+    if (!this.rematchStillHere(generation)) {
+      const matchId = created.status === "ok" ? created.value?.id : undefined;
+      if (matchId && matchId !== previousMatchId) void MatchService.leave(matchId, MatchService.operationId());
+      return;
+    }
+    const settled = settleCreatedRematch(null, created.status === "ok" ? {
+      id: created.value?.id,
+      inviteCode: created.value?.inviteCode,
+      previousMatchId,
+    } : null, true, Date.now());
+    if (settled.action !== "send" || !settled.offer) {
       this.rematchBusy = false;
       this.flashRaceMessage(created.status === "conflict"
         ? "CLASSIFICAÇÃO AINDA EM PROCESSAMENTO"
         : "NÃO FOI POSSÍVEL ABRIR A REVANCHE");
       return;
     }
-    this.rematchFlow = beginRematch(null, {
-      id: created.value.id,
-      inviteCode: created.value.inviteCode,
-      previousMatchId,
-    }, Date.now());
+    this.rematchFlow = settled;
     this.sendRematchOffer();
   }
 
-  private sendRematchOffer(): void {
+  private rematchStillHere(generation: number): boolean {
+    return generation === this.rematchGeneration && !this.returning && this.sys.isActive();
+  }
+
+  private deliverRematch(type: "rematch-offer" | "rematch-ack" | "rematch-accept" | "rematch-go" | "rematch-decline"): void {
     const offer = this.rematchFlow?.offer;
     if (!offer) return;
     const delivered = this.mesh?.deliver({
-      type: "rematch-offer",
+      type,
       protocolVersion: MULTIPLAYER_PROTOCOL_VERSION,
       inviteCode: offer.inviteCode,
       matchId: offer.matchId,
       sentAt: Date.now(),
     });
-    if (delivered !== "sent") this.flashRaceMessage("REENVIANDO CONVITE DA REVANCHE");
+    if (type === "rematch-offer" && delivered !== "sent") this.flashRaceMessage("REENVIANDO CONVITE DA REVANCHE");
+  }
+
+  private sendRematchOffer(): void {
+    this.deliverRematch("rematch-offer");
   }
 
   private followRematch(now: number): void {
     const step = tickRematch(this.rematchFlow, now, Boolean(this.mesh && this.opponentPeerId));
     this.rematchFlow = step;
     if (step.action === "resend" || step.action === "send") this.sendRematchOffer();
+    if (step.action === "confirm") void this.confirmGuestJoined();
+    if (step.action === "go" || step.action === "restart") this.finishRematchHandoff();
     if (step.action === "timeout") {
-      this.rematchBusy = false;
+      this.releaseRematch("timeout");
       this.flashRaceMessage("OPONENTE NÃO CONFIRMOU O CONVITE");
     }
     if (step.action === "disconnected") {
@@ -1507,20 +1541,106 @@ export class MultiplayerScene extends Phaser.Scene {
     }
   }
 
-  private receiveRematchAck(matchId: string, inviteCode: string): void {
-    const step = onRematchAck(this.rematchFlow, { matchId, inviteCode }, Date.now());
+  private async confirmGuestJoined(): Promise<void> {
+    const offer = this.rematchFlow?.offer;
+    if (!offer || this.rematchFlow?.role !== "host" || this.rematchFlow.moving || this.rematchPollInFlight) return;
+    const generation = this.rematchGeneration;
+    this.rematchPollInFlight = true;
+    const read = await MatchService.read(offer.matchId);
+    this.rematchPollInFlight = false;
+    if (!this.rematchStillHere(generation) || this.rematchFlow?.offer?.matchId !== offer.matchId) return;
+    const step = onGuestPresent(this.rematchFlow, read.status === "ok" ? read.value ?? null : null, Date.now());
+    this.rematchFlow = step;
+    if (step.action === "go") this.finishRematchHandoff();
+  }
+
+  private finishRematchHandoff(): void {
+    if (this.returning) return;
+    const step = markRematchMoving(this.rematchFlow);
     this.rematchFlow = step;
     if (step.action !== "restart" || !step.offer) return;
+    if (step.role === "host") this.deliverRematch("rematch-go");
     MatchResultSync.noteSceneClosed();
     this.scene.restart({ rematchMatchId: step.offer.matchId });
   }
 
-  private acceptRematch(inviteCode: string): void {
-    if (this.phase !== "finished" || this.rematchBusy || !inviteCode) return;
+  private receiveRematchOffer(matchId: string, inviteCode: string): void {
+    if (this.phase !== "finished" || !inviteCode || !matchId) return;
+    const step = receiveRematchOffer(this.rematchFlow, { matchId, inviteCode }, Date.now());
+    this.rematchFlow = step;
+    if (step.action !== "seen" && step.action !== "resend-seen") return;
+    this.incomingRematch = inviteCode;
+    this.deliverRematch("rematch-ack");
+    if (step.action === "seen") this.flashRaceMessage("REVANCHE DISPONÍVEL — ENTER / A PARA ACEITAR");
+  }
+
+  private receiveRematchReceipt(matchId: string, inviteCode: string): void {
+    const already = Boolean(this.rematchFlow?.seen);
+    const step = onRematchAck(this.rematchFlow, { matchId, inviteCode }, Date.now());
+    this.rematchFlow = step;
+    if (!already && step.seen) this.flashRaceMessage("AGUARDANDO O OPONENTE ACEITAR A REVANCHE");
+  }
+
+  private receiveRematchAccept(matchId: string, inviteCode: string): void {
+    const step = onRematchAccept(this.rematchFlow, { matchId, inviteCode }, Date.now());
+    this.rematchFlow = step;
+    if (step.action === "confirm") void this.confirmGuestJoined();
+  }
+
+  private receiveRematchGo(matchId: string, inviteCode: string): void {
+    const step = onRematchGo(this.rematchFlow, { matchId, inviteCode });
+    this.rematchFlow = step;
+    if (step.action === "restart") this.finishRematchHandoff();
+  }
+
+  private receiveRematchDecline(matchId: string, inviteCode: string): void {
+    const step = onRematchDecline(this.rematchFlow, { matchId, inviteCode });
+    this.rematchFlow = step;
+    if (step.action !== "declined") return;
+    this.releaseRematch("declined");
+    this.flashRaceMessage("OPONENTE RECUSOU A REVANCHE");
+  }
+
+  private async acceptRematch(inviteCode: string): Promise<void> {
+    if (this.phase !== "finished" || this.rematchBusy || this.returning || !inviteCode) return;
+    const step = noteGuestAccept(this.rematchFlow, Date.now());
+    if (step.action !== "join") return;
+    this.rematchFlow = step;
     this.rematchBusy = true;
     if (!this.resultPersisted) this.persistResult();
-    MatchResultSync.noteSceneClosed();
-    this.scene.restart({ rematchInvite: inviteCode });
+    const generation = this.rematchGeneration;
+    const joined = await MatchService.join(inviteCode, MatchService.operationId());
+    if (!this.rematchStillHere(generation)) {
+      const matchId = joined.status === "ok" ? joined.value?.id : this.rematchFlow?.offer?.matchId;
+      if (matchId) void MatchService.leave(matchId, MatchService.operationId());
+      return;
+    }
+    const after = noteGuestJoined(this.rematchFlow, joined.status === "ok" ? joined.value ?? null : null, Date.now());
+    this.rematchFlow = after;
+    if (after.action !== "accept") {
+      this.rematchBusy = false;
+      this.flashRaceMessage("NÃO FOI POSSÍVEL ENTRAR NA REVANCHE");
+      return;
+    }
+    this.deliverRematch("rematch-accept");
+    this.flashRaceMessage("REVANCHE ACEITA — AGUARDANDO O ANFITRIÃO");
+  }
+
+  private releaseRematch(reason: "leave" | "timeout" | "declined"): void {
+    const flow = this.rematchFlow;
+    this.rematchBusy = false;
+    this.rematchPollInFlight = false;
+    if (!flow?.offer || flow.moving) {
+      this.rematchFlow = null;
+      return;
+    }
+    if (reason === "leave" && flow.role === "guest" && !flow.joined && !flow.joining) {
+      this.deliverRematch("rematch-decline");
+    }
+    if (flow.role === "host" || flow.joined || flow.joining) {
+      void MatchService.leave(flow.offer.matchId, MatchService.operationId());
+    }
+    this.rematchFlow = null;
   }
 
   private sendSnapshot(): void {
@@ -1723,6 +1843,8 @@ export class MultiplayerScene extends Phaser.Scene {
   private backToMenu(): void {
     if (this.returning) return;
     this.returning = true;
+    this.rematchGeneration += 1;
+    this.releaseRematch("leave");
     this.meshStartId += 1;
     this.mesh?.stop();
     this.mesh = undefined;

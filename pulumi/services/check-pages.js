@@ -40,6 +40,8 @@ class PageDb {
   constructor(items = []) {
     this.items = items.map((item) => ({ ...item }));
     this.failTransactions = 0;
+    this.eventualMisses = 0;
+    this.noteQueries = 0;
   }
 
   key(value) {
@@ -52,7 +54,13 @@ class PageDb {
 
   async send(commandValue) {
     const input = commandValue.input;
-    if (commandValue instanceof GetCommand) return { Item: this.find(input.Key) };
+    if (commandValue instanceof GetCommand) {
+      if (this.eventualMisses > 0 && input.ConsistentRead !== true) {
+        this.eventualMisses -= 1;
+        return {};
+      }
+      return { Item: this.find(input.Key) };
+    }
     if (commandValue instanceof PutCommand) {
       if (input.ConditionExpression === "attribute_not_exists(pk)" && this.find(input.Item)) conditionalFailure();
       if (input.ConditionExpression === "preferences.revision = :expected") {
@@ -99,6 +107,7 @@ class PageDb {
     }
     if (commandValue instanceof QueryCommand) {
       const values = input.ExpressionAttributeValues;
+      if (values[":prefix"] === "NOTE#") this.noteQueries += 1;
       let rows = this.items.filter((item) => item.pk === values[":pk"] && item.sk.startsWith(values[":prefix"]));
       rows.sort((left, right) => input.ScanIndexForward === false ? right.sk.localeCompare(left.sk) : left.sk.localeCompare(right.sk));
       if (input.ExclusiveStartKey) {
@@ -338,6 +347,75 @@ function preferences(revision, changes = {}) {
     cursor: limited.nextCursor,
   }))).body);
   assert.deepEqual(continued.items.map((item) => item.id), ["e-0"]);
+
+  const missing = await communications.handler(http("PATCH", "/me/notifications/nao-existe", { read: true }));
+  assert.equal(missing.statusCode, 404);
+  assert.equal(JSON.parse(missing.body).error.code, "NOT_FOUND");
+  assert.equal(legacyDb.items.some((item) => String(item.sk).includes("nao-existe")), false);
+
+  const freshDb = new PageDb([]);
+  communications.__test.setClients(freshDb, { send: async () => ({}) });
+  await communications.__test.putNote("player-1", "fresh", "match", "game", new Date("2026-11-30T12:00:00.000Z"));
+  freshDb.eventualMisses = 1;
+  const freshMarked = await communications.handler(http("PATCH", "/me/notifications/fresh", { read: true }));
+  assert.equal(freshMarked.statusCode, 200);
+  assert.equal(freshDb.eventualMisses, 1, "marcação usa leitura consistente");
+  assert.ok(freshDb.find({ pk: "player-1", sk: "NOTE#fresh" }).readAt);
+  assert.ok(freshDb.items.find((item) => item.sk.startsWith("FEED#") && item.id === "fresh").readAt);
+  freshDb.failTransactions = 1;
+  const raced = await communications.handler(http("PATCH", "/me/notifications/fresh", { read: true }));
+  assert.equal(raced.statusCode, 409);
+  const [firstMark, secondMark] = await Promise.all([
+    communications.handler(http("PATCH", "/me/notifications/fresh", { read: true })),
+    communications.handler(http("PATCH", "/me/notifications/fresh", { read: true })),
+  ]);
+  assert.equal(firstMark.statusCode, 200);
+  assert.equal(secondMark.statusCode, 200);
+
+  const many = [];
+  for (let index = 0; index < 330; index += 1) {
+    many.push({
+      pk: "player-1",
+      sk: `NOTE#old-${String(index).padStart(4, "0")}`,
+      id: `old-${String(index).padStart(4, "0")}`,
+      category: "match",
+      target: "game",
+      createdAt: new Date(Date.UTC(2026, 0, 1) + index * 60 * 60 * 1000).toISOString(),
+      readAt: null,
+      expiresAt: "2027-12-31T00:00:00.000Z",
+    });
+  }
+  const manyDb = new PageDb(many);
+  communications.__test.setClients(manyDb, { send: async () => ({}) });
+  const interrupted = JSON.parse((await communications.handler(http("GET", "/me/notifications"))).body);
+  assert.equal(interrupted.migrationPending, true);
+  assert.equal(manyDb.items.filter((item) => item.sk.startsWith("FEED#")).length, 40);
+  const resumed = JSON.parse((await communications.handler(http("GET", "/me/notifications"))).body);
+  assert.equal(resumed.migrationPending, true);
+  assert.ok(manyDb.items.filter((item) => item.sk.startsWith("FEED#")).length > 40);
+  let pending = resumed;
+  let guard = 0;
+  while (pending.migrationPending && guard < 20) {
+    pending = JSON.parse((await communications.handler(http("GET", "/me/notifications", undefined, {
+      migrationCursor: pending.migrationCursor,
+    }))).body);
+    guard += 1;
+  }
+  assert.equal(pending.migrationPending, false);
+  assert.equal(manyDb.items.filter((item) => item.sk.startsWith("FEED#")).length, 330);
+  assert.equal(manyDb.items.filter((item) => item.sk.startsWith("NOTE#")).length, 330);
+  const queriesBefore = manyDb.noteQueries;
+  const listed = [];
+  let cursor = null;
+  do {
+    const page = JSON.parse((await communications.handler(http("GET", "/me/notifications", undefined, cursor ? { cursor } : undefined))).body);
+    assert.equal(page.migrationPending, false);
+    listed.push(...page.items.map((item) => item.id));
+    cursor = page.nextCursor;
+  } while (cursor);
+  assert.equal(new Set(listed).size, 330);
+  assert.equal(listed[0], "old-0329");
+  assert.equal(manyDb.noteQueries, queriesBefore, "migração concluída não varre os avisos de novo");
 
   console.log("pages ok");
 })().catch((error) => {
