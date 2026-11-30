@@ -116,6 +116,10 @@ Dois workflows em `.github/workflows`:
 
 Cada publicação tem dois jobs. O `preview` só lê o estado e mostra o plano no resumo da execução. O `apply` roda `pulumi up` e depois confere `GET /me` sem token (401) e o frontend (200). O `apply` é um job separado para poder usar as proteções do ambiente do GitHub.
 
+O preview roda por `pulumi/preview.sh`, com `bash -eo pipefail`. Falha do Pulumi, saída que não seja um plano em JSON ou erro do `jq` derrubam o job, e o `apply` só roda se `needs.preview.result == 'success'`. `node pulumi/check-deploy-workflow.js`, dentro de `npm test`, simula um preview com erro e confere essa dependência sem precisar da AWS.
+
+Consistência entre preview e apply: na prod, o preview grava o digest da lista de operações (`create`/`update`/`delete`/`replace`, por recurso). Depois da aprovação, o `apply` refaz o preview e só segue se o digest for igual. Se algo mudou, o job para e é preciso rodar um preview novo. Não usei `pulumi preview --save-plan` porque o recurso é experimental e o arquivo do plano pode carregar valores secretos, que não devem virar artefato do GitHub. Na dev, que publica sozinha e não tem revisão humana, o `apply` não faz essa conferência.
+
 | Ambiente do GitHub | Job | Proteção |
 | --- | --- | --- |
 | `dev-preview` | preview da dev | nenhuma |

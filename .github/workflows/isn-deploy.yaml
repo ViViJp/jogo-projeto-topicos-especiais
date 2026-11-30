@@ -36,6 +36,11 @@ concurrency:
   group: ${{ github.event_name == 'workflow_dispatch' && format('isn-deploy-{0}', inputs.stack) || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && 'isn-deploy-dev' || format('isn-skip-{0}', github.run_id)) }}
   cancel-in-progress: false
 
+# bash com -eo pipefail em todo passo: falha de qualquer comando derruba o job.
+defaults:
+  run:
+    shell: bash
+
 env:
   STACK: ${{ github.event_name == 'workflow_run' && 'dev' || inputs.stack }}
   DEPLOY_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
@@ -83,6 +88,8 @@ jobs:
     if: ${{ !failure() && !cancelled() && (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')) }}
     runs-on: ubuntu-latest
     environment: ${{ (github.event_name == 'workflow_run' || inputs.stack == 'dev') && 'dev-preview' || 'production-preview' }}
+    outputs:
+      digest: ${{ steps.preview.outputs.digest }}
     permissions:
       id-token: write
       contents: read
@@ -130,22 +137,27 @@ jobs:
           aws-region: sa-east-1
 
       - name: Preview
+        id: preview
         working-directory: pulumi
         env:
           PULUMI_ACCESS_TOKEN: ${{ secrets.PULUMI_ACCESS_TOKEN }}
         run: |
+          set -euo pipefail
           python -m venv venv
           ./venv/bin/pip install -r requirements.txt
           source venv/bin/activate
           pulumi stack select "$STACK"
-          pulumi preview --diff | tee "$RUNNER_TEMP/preview.txt"
+          test "$(pulumi stack --show-name)" = "$STACK"
+          bash ./preview.sh "$RUNNER_TEMP/preview"
           {
             echo "### Preview da stack $STACK"
             echo "Commit \`$DEPLOY_SHA\`"
+            echo "Digest do plano: \`$(cat "$RUNNER_TEMP/preview/digest.txt")\`"
             echo '```'
-            tail -n 40 "$RUNNER_TEMP/preview.txt"
+            cat "$RUNNER_TEMP/preview/steps.txt"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+          echo "digest=$(cat "$RUNNER_TEMP/preview/digest.txt")" >> "$GITHUB_OUTPUT"
 
   # Aplica o mesmo commit. A dev roda direto. A prod espera os revisores do ambiente "production".
   apply:
@@ -191,15 +203,45 @@ jobs:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: sa-east-1
 
+      - name: Selecionar a stack
+        working-directory: pulumi
+        env:
+          PULUMI_ACCESS_TOKEN: ${{ secrets.PULUMI_ACCESS_TOKEN }}
+        run: |
+          set -euo pipefail
+          python -m venv venv
+          ./venv/bin/pip install -r requirements.txt
+          source venv/bin/activate
+          pulumi stack select "$STACK"
+          test "$(pulumi stack --show-name)" = "$STACK"
+
+      # Na prod, o plano aplicado tem de ser o que os revisores viram no preview.
+      # Se o plano mudou entre o preview e a aprovação, o job para e pede um novo preview.
+      - name: Conferir que o plano é o revisado
+        if: env.STACK == 'prod'
+        working-directory: pulumi
+        env:
+          PULUMI_ACCESS_TOKEN: ${{ secrets.PULUMI_ACCESS_TOKEN }}
+          REVIEWED_DIGEST: ${{ needs.preview.outputs.digest }}
+        run: |
+          set -euo pipefail
+          source venv/bin/activate
+          bash ./preview.sh "$RUNNER_TEMP/apply-check"
+          current="$(cat "$RUNNER_TEMP/apply-check/digest.txt")"
+          if [ -z "$REVIEWED_DIGEST" ] || [ "$current" != "$REVIEWED_DIGEST" ]; then
+            echo "O plano mudou desde o preview revisado. Rode o preview de novo."
+            echo "revisado: $REVIEWED_DIGEST"
+            echo "atual:    $current"
+            exit 1
+          fi
+
       - name: Publicar
         working-directory: pulumi
         env:
           PULUMI_ACCESS_TOKEN: ${{ secrets.PULUMI_ACCESS_TOKEN }}
         run: |
-          python -m venv venv
-          ./venv/bin/pip install -r requirements.txt
+          set -euo pipefail
           source venv/bin/activate
-          pulumi stack select "$STACK"
           pulumi up --yes
 
       - name: Verificar
@@ -207,6 +249,7 @@ jobs:
         env:
           PULUMI_ACCESS_TOKEN: ${{ secrets.PULUMI_ACCESS_TOKEN }}
         run: |
+          set -euo pipefail
           source venv/bin/activate
           api="$(pulumi stack output http_api)"
           site="$(pulumi stack output frontend)"
