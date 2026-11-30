@@ -7,7 +7,7 @@ const MAX_PROTOCOL_TIMESTAMP = Date.UTC(2100, 0, 1);
 const MAX_COORDINATE = 1_000_000;
 const MAX_ABSOLUTE_Y = 10_000;
 const MAX_ABSOLUTE_VELOCITY = 10_000;
-const IDENTIFIER_PATTERN = /^[a-zA-Z0-9_-]{1,32}$/;
+const IDENTIFIER_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
 
 interface RaceScopedMessage {
   protocolVersion: typeof MULTIPLAYER_PROTOCOL_VERSION;
@@ -72,6 +72,17 @@ export interface RaceDnfMessage extends RaceScopedMessage {
   type: "race-dnf";
 }
 
+export interface RematchSignalMessage {
+  type: "rematch-offer" | "rematch-ack" | "rematch-accept" | "rematch-go" | "rematch-decline";
+  protocolVersion: typeof MULTIPLAYER_PROTOCOL_VERSION;
+  inviteCode: string;
+  matchId: string;
+  sentAt: number;
+}
+
+export type RematchOfferMessage = RematchSignalMessage & { type: "rematch-offer" };
+export type RematchAckMessage = RematchSignalMessage & { type: "rematch-ack" };
+
 export type MultiplayerMessage =
   | PeerStateMessage
   | RacePrepareMessage
@@ -79,7 +90,8 @@ export type MultiplayerMessage =
   | PlayerSnapshotMessage
   | RaceStartMessage
   | RaceFinishMessage
-  | RaceDnfMessage;
+  | RaceDnfMessage
+  | RematchSignalMessage;
 
 export type WebRtcSignal =
   | { type: "presence"; requestReply: boolean }
@@ -156,6 +168,12 @@ export function isMultiplayerMessage(value: unknown): value is MultiplayerMessag
       );
     case "race-dnf":
       return hasValidRaceId(value);
+    case "rematch-offer":
+    case "rematch-ack":
+    case "rematch-accept":
+    case "rematch-go":
+    case "rematch-decline":
+      return isIdentifier(value.inviteCode) && isIdentifier(value.matchId) && isTimestamp(value.sentAt);
     default:
       return false;
   }

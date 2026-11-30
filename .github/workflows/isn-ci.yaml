@@ -4,7 +4,10 @@ on:
   pull_request:
   push:
     branches:
-      - dev-nuvem
+      - main
+
+permissions:
+  contents: read
 
 jobs:
   validate:
@@ -19,7 +22,11 @@ jobs:
           node-version: 22
           cache: npm
 
+      - name: Instalar dependências
+        run: npm ci
+
       - name: Validar contratos, jogo e nuvem
-        run: |
-          npm ci
-          npm test
+        run: npm test
+
+      - name: Gerar o build do jogo
+        run: npm run build

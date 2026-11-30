@@ -78,7 +78,7 @@ pulumi stack output nameservers
 
 Esse primeiro `up` cria a zona, a US$ 0,50 por mês, e não pede certificado. Copie os nameservers e crie os registros NS de delegação de `flesh-to-chrome` na zona pai `negoci.online`. Quando a delegação responder, mude `publishDomain` para `true` e rode `pulumi up` de novo. Aí entram os certificados, a validação DNS e os aliases. Não ligue `publishDomain` antes da delegação: o `up` fica esperando o certificado e estoura o tempo. Não crie uma segunda zona para o mesmo subdomínio.
 
-As rotas privadas exigem o access token do Cognito, com escopo `openid`. ID token não passa. O início e o callback do Google, e a troca do ticket em `POST /auth/session`, continuam públicos. O `state` do login é aleatório, expira, só vale uma vez e precisa coincidir com o cookie da tentativa. O destino de retorno tem de ser a origem da CloudFront ou, na dev, `localhost:1234`.
+As rotas privadas exigem o access token do Cognito, com escopo `openid`. ID token não passa. O início e o callback do Google, a troca do ticket em `POST /auth/session` e a revogação em `POST /auth/logout` são públicos. O logout exige a posse do refresh token e usa o segredo do cliente somente dentro da Lambda; as rotas `/me`, campanha, partidas, comunicações e auditoria continuam protegidas. O `state` do login é aleatório, expira, só vale uma vez e precisa coincidir com o cookie da tentativa. O destino de retorno tem de ser a origem da CloudFront ou, na dev, `localhost:1234`.
 
 No primeiro cadastro, a Conta grava o pedido de boas-vindas e só enfileira a Lambda de comunicações. O login não espera o SES. A nota do jogo e o e-mail têm estados separados. O envio reserva a tentativa antes de chamar o SES. Se a resposta ficar incerta, não há segundo envio até a reconciliação. Sem remetente, o e-mail fica pendente e o login segue. Na dev, o remetente opcional é `flesh-to-chrome:sesFromEmail`. Na prod, o remetente `noreply@flesh-to-chrome.negoci.online` e a identidade SES só entram com `publishDomain` em `true`, no mesmo passo dos certificados. A permissão de envio aponta só para essa identidade.
 
@@ -107,9 +107,33 @@ Para o e-mail na dev, use um endereço que você possa abrir e confirme o pedido
 pulumi config set flesh-to-chrome:sesFromEmail seu-email@exemplo.com
 ```
 
+## Integração e deploy contínuos
+
+Dois workflows em `.github/workflows`:
+
+- `ISN` (`isn-ci.yaml`): em todo pull request e em push na `main`, roda `npm ci`, `npm test` e `npm run build`.
+- `ISN deploy` (`isn-deploy.yaml`): publica a stack `dev` sozinho depois que o `ISN` passa num push na `main`. Ele usa o commit que o CI validou (`head_sha`). Se o CI falhar, nada é publicado. Só há uma publicação por stack por vez, e um `apply` em andamento nunca é cancelado.
+
+Cada publicação tem dois jobs. O `preview` só lê o estado e mostra o plano no resumo da execução. O `apply` roda `pulumi up` e depois confere `GET /me` sem token (401) e o frontend (200). O `apply` é um job separado para poder usar as proteções do ambiente do GitHub.
+
+| Ambiente do GitHub | Job | Proteção |
+| --- | --- | --- |
+| `dev-preview` | preview da dev | nenhuma |
+| `dev` | apply da dev | nenhuma, é automático |
+| `production-preview` | preview da prod | nenhuma |
+| `production` | apply da prod | revisores obrigatórios (configurar em Settings → Environments) |
+
+Promoção da dev para a prod, sempre manual: em Actions, `ISN deploy`, `Run workflow` na `main`, stack `prod`. Primeiro rode sem `apply` e leia o preview. Depois rode de novo com `apply` e a confirmação `publicar-prod`; o job espera a aprovação dos revisores de `production`. A prod só aceita um commit que já foi publicado com sucesso na dev, e o disparo manual roda a suíte e o build outra vez. Não dispare a prod antes da delegação do domínio descrita acima.
+
+Configuração no GitHub, uma vez: o segredo `PULUMI_ACCESS_TOKEN`, a variável `AWS_ROLE_ARN` (role com OIDC, sem chave de acesso no repositório), os quatro ambientes da tabela e os revisores de `production`. A confiança da role precisa aceitar o `sub` dos quatro ambientes.
+
 ## O que esta entrega não publica
 
-- API Gateway WebSocket, ticket de conexão e o transporte da corrida. Continuam condicionados à decisão D04.
+- Autoridade de simulação da corrida. O ticket de conexão já sai em `POST /matches/{id}/connection-ticket` e é consumido no `$connect` do WebSocket. A desconexão durante a corrida só vira vitória em `POST /matches/{id}/finish` com `disconnect: true`, depois que o lease de presença do adversário expira. Posição, física e snapshots continuam no WebRTC e condicionados à decisão D04. O `cloud-config.json` publica a URL WSS e um STUN público; credenciais TURN não entram nesse arquivo.
 - Loja e rotas `/me/cosmetics`. O cronograma da loja segue pendente.
-- O barramento do documento 12 (DynamoDB Streams, publicador, SQS e o feedback SNS). A boas-vindas fica gravada na conta e a Lambda de comunicações é chamada de forma assíncrona, com reserva da tentativa antes do SES. A campanha já grava o outbox na mesma transação do save. A Lambda de auditoria deduplica e persiste o evento quando recebe `{ "action": "ingest", "events": [...] }` por invocação direta. Essa invocação não está ligada a uma fila.
-- A suíte da nuvem roda no GitHub Actions, no workflow `ISN`. O deploy continua manual: em Actions, `ISN deploy`, stack `dev`, e só marque aplicar depois de ler o preview. Produção exige a confirmação `publicar-prod` e não deve ser disparada enquanto `publishDomain` estiver desligado. O workflow usa OIDC, sem chave de acesso gravada no repositório. Faltam, no GitHub, o segredo `PULUMI_ACCESS_TOKEN` e a variável `AWS_ROLE_ARN`.
+- Feedback técnico SES → SNS → SQS e a reconciliação automática de itens de outbox além da janela do Stream. O transporte principal já usa outbox transacional, DynamoDB Streams, publicador, filas separadas com DLQ e consumidores idempotentes de Auditoria e Comunicações. Itens da outbox permanecem preservados para recuperação operacional.
+
+## Cobertura parcial declarada
+
+- UC13/RF-J14: criação, convite, vaga única, WSS, presença, prontidão após DataChannel, retomada, abandono, classificação bilateral e histórico estão integrados. O backend exige confirmação independente e rejeita tempos impossíveis, mas ainda não é autoridade sobre cada frame; essa validação permanece em D04.
+- RF-ISN-08/RF-ISN-09: eventos de Conta, Campanha e Partidas chegam automaticamente a Auditoria e Comunicações sem bloquear a operação principal. A central no jogo, preferências, marcos, finais e resultados estão conectados. Feedback SES por SNS e reconciliação agendada da outbox ainda são pendências, portanto os requisitos não devem ser considerados integralmente encerrados.

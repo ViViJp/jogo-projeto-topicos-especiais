@@ -74,16 +74,24 @@ export class WebRtcMesh extends EventTarget {
   }
 
   broadcast(message: MultiplayerMessage): void {
+    this.deliver(message);
+  }
+
+  deliver(message: MultiplayerMessage): "sent" | "unavailable" {
     const serialized = JSON.stringify(message);
+    let sent = 0;
     this.peers.forEach((peer) => {
       const preferredChannel = message.type === "player-snapshot" ? peer.stateChannel : peer.controlChannel;
       const fallbackChannel = message.type === "player-snapshot" ? peer.controlChannel : undefined;
       if (preferredChannel?.readyState === "open" && preferredChannel.bufferedAmount < 64 * 1024) {
         preferredChannel.send(serialized);
+        sent += 1;
       } else if (fallbackChannel?.readyState === "open" && fallbackChannel.bufferedAmount < 64 * 1024) {
         fallbackChannel.send(serialized);
+        sent += 1;
       }
     });
+    return sent > 0 ? "sent" : "unavailable";
   }
 
   connectedPeerIds(): string[] {

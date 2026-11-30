@@ -25,6 +25,7 @@ Gamepad não exige entidade de nuvem: é entrada local do cliente. Preferências
 | --- | --- |
 | `phase` | `ascent`, `descent`, `epilogue` ou `ending`; distingue contexto de mapas reutilizados. |
 | `stageId` | Esgoto, Industrial, Meio Urbano, Corporativo ou Topo. |
+| `phaseId` | Identificador exato da fase dentro do setor, como `fase2-intro` ou `fase2`. Ausente em registros antigos; o checkpoint ainda pode recuperá-lo. |
 | `resumePoint` | Início/checkpoint ou marco narrativo persistente: clínica, pré-Portão, memória/reciclagem, epílogo/final. Evita retomar gameplay no meio de procedimento concluído. |
 | `checkpointId` | Nulo antes da ativação; pertence ao setor/contexto atual. |
 | `credits.total` | Pontuação consolidada do save; não inclui coleta transitória. Novo Jogo zera. |
@@ -41,7 +42,7 @@ Gamepad não exige entidade de nuvem: é entrada local do cliente. Preferências
 | `descent.retryUsedByStage` | Uso da repetição especial por setor; não incrementado por morte/reinício manual. |
 | `ending` | Final corrente, quando concluído: Chrome, Flesh ou Hollow. |
 | `endings` | Finais registrados no estado do save; comportamento de restauração segue snapshot integral. Não pressupõe conquista permanente de conta. |
-| `preGateSnapshot` | Cópia integral pré-escolha, sem o próprio campo; restaurada por Continuar do Portão. |
+| `preGateSnapshot` | Cópia integral pré-escolha, sem o próprio campo. A restauração grava essa cópia como estado corrente e mantém o mesmo snapshot na mesma operação, para que outra restauração continue possível. |
 
 Estado transitório (posição por frame, créditos ainda não consolidados, animação, pulso de scan) não substitui marcos persistentes. Save da campanha não recebe créditos ou tempo do multiplayer.
 
@@ -52,7 +53,7 @@ Estado transitório (posição por frame, créditos ainda não consolidados, ani
 3. Validar fase, checkpoint, ordem de implantes/retiradas, conjunto de IDs de créditos e coerência entre corpo/cadeia/final.
 4. Gravar campanha e evento de outbox na mesma transação do DynamoDB do serviço Campanha. Streams/publicador encaminha o evento ao serviço Auditoria por SQS, com deduplicação e recuperação. A projeção de auditoria é assíncrona; não confirmar save sem evento durável.
 5. Novo Jogo substitui estado da campanha após confirmação na interface; não apaga cosméticos independentes.
-6. Restauração pré-Portão copia estado narrativo anterior integralmente; revisão de transporte continua monotônica.
+6. Restauração pré-Portão copia o estado narrativo anterior e preserva o snapshot original na mesma gravação; revisão de transporte continua monotônica.
 7. Sincronização pendente no cache da conta não deve ser apresentada como já gravada na nuvem. Importação recebe origem explícita e registra a vinculação do estado atual, sem reconstruir histórico anterior ao login (D06); validar estrutura não prova legitimidade de cada ação offline.
 8. Estado de visitante existe apenas na sessão; não persistir campanha/histórico de visitante no navegador ou no backend. Após autenticação e reconciliação D05, persistir sob a identidade autenticada. Fechar/recarregar sem login descarta esse estado.
 
