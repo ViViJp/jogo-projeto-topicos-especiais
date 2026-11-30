@@ -11,6 +11,7 @@ const {
   migrateStore,
   pendingNotice,
   earliestRetry,
+  onlineWatch,
   pumpAllowed,
   releaseOwnerListeners,
   requestPump,
@@ -104,6 +105,10 @@ assert.equal(selectForSend(stamped, "conta-a", 20_000).operationId, "op-1", "a e
 assert.equal(earliestRetry(stamped, "conta-a", 1_000), 19_000);
 assert.equal(pumpAllowed(false), false, "offline não dispara tentativa");
 assert.equal(pumpAllowed(true), true);
+assert.deepEqual(onlineWatch(false, false, false), { listen: false, armed: false });
+const firstWatch = onlineWatch(false, false, true);
+assert.deepEqual(firstWatch, { listen: true, armed: true });
+assert.deepEqual(onlineWatch(true, false, true), { listen: false, armed: true }, "resume offline não acumula listener");
 const kept = mergeStores(
   { "conta-a": stamped.filter((item) => item.ownerId === "conta-a") },
   { "conta-a": stamped.map((item) => ({ ...item, nextRetryAt: null })) },

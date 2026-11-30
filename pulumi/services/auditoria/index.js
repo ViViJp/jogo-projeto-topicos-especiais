@@ -88,12 +88,12 @@ exports.handler = async (event) => {
     return fail(404, "NOT_FOUND", "Rota ausente.", requestId);
   }
 
-  const decoded = decodeCursor(event.queryStringParameters?.cursor);
+  const decoded = decodeCursor(event.queryStringParameters?.cursor, { pk: userId, prefix: "EVENT#" });
   if (decoded.invalid) return fail(422, "INVALID", "Cursor inválido.", requestId);
   const type = event.queryStringParameters?.type;
   const page = await collectMatchingPage(
     (start) => queryEvents(userId, start),
-    { limit: 20, cursor: decoded.cursor, accept: (item) => !type || item.type === type },
+    { limit: 20, maxPages: 4, cursor: decoded.cursor, accept: (item) => !type || item.type === type },
   );
   return response(200, {
     items: page.items.map((item) => ({

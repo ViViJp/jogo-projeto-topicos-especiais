@@ -9,8 +9,9 @@ export class MatchHistoryScene extends Phaser.Scene {
   private input$!: InputManager;
   private status?: Phaser.GameObjects.Text;
   private hint?: Phaser.GameObjects.Text;
-  private pages: MatchHistoryItem[][] = [];
-  private pageIndex = 0;
+  private entries: MatchHistoryItem[] = [];
+  private screen = 0;
+  private readonly screenSize = 5;
   private seen: string[] = [];
   private nextCursor: string | null = null;
   private loading = false;
@@ -25,8 +26,8 @@ export class MatchHistoryScene extends Phaser.Scene {
       this.scene.start("MenuScene");
       return;
     }
-    this.pages = [];
-    this.pageIndex = 0;
+    this.entries = [];
+    this.screen = 0;
     this.seen = [];
     this.nextCursor = null;
     this.loading = false;
@@ -51,12 +52,12 @@ export class MatchHistoryScene extends Phaser.Scene {
 
   update(): void {
     if (this.input$.isCancelJustDown()) this.scene.start("MenuScene");
-    else if (this.input$.isMenuUpJustDown() && this.pageIndex > 0) {
-      this.pageIndex -= 1;
+    else if (this.input$.isMenuUpJustDown() && this.screen > 0) {
+      this.screen -= 1;
       this.render();
-    }     else if (this.input$.isConfirmJustDown() || this.input$.isMenuDownJustDown()) {
-      if (this.pageIndex < this.pages.length - 1) {
-        this.pageIndex += 1;
+    } else if (this.input$.isConfirmJustDown() || this.input$.isMenuDownJustDown()) {
+      if ((this.screen + 1) * this.screenSize < this.entries.length) {
+        this.screen += 1;
         this.render();
       } else if (this.nextCursor) {
         void this.loadPage(this.loadGeneration, this.nextCursor);
@@ -66,7 +67,7 @@ export class MatchHistoryScene extends Phaser.Scene {
   }
 
   private async loadPage(generation: number, cursor: string | null): Promise<void> {
-    if (this.loading || (cursor === null && this.pages.length > 0)) return;
+    if (this.loading || (cursor === null && this.entries.length > 0)) return;
     this.loading = true;
     const userId = CloudSession.current()?.profile.id;
     const response = await MatchService.history(cursor);
@@ -80,8 +81,9 @@ export class MatchHistoryScene extends Phaser.Scene {
     this.seen = appended.ids;
     this.nextCursor = response.value.nextCursor;
     if (appended.items.length) {
-      this.pages.push(appended.items);
-      this.pageIndex = this.pages.length - 1;
+      const firstNewScreen = Math.floor(this.entries.length / this.screenSize);
+      this.entries.push(...appended.items);
+      this.screen = firstNewScreen;
     } else {
       this.nextCursor = null;
     }
@@ -89,16 +91,17 @@ export class MatchHistoryScene extends Phaser.Scene {
   }
 
   private render(): void {
-    const page = this.pages[this.pageIndex] || [];
+    const page = this.entries.slice(this.screen * this.screenSize, (this.screen + 1) * this.screenSize);
     const userId = CloudSession.current()?.profile.id || "";
     if (!page.length) {
       this.status?.setText("Nenhuma corrida concluída nos últimos 30 dias.").setColor("#8892b0");
     } else {
       this.status?.setText(page.map((item) => this.formatItem(item, userId)).join("\n\n")).setColor("#e8ecff");
     }
-    const position = this.pages.length ? `Página ${this.pageIndex + 1} de ${this.pages.length}` : "Histórico";
-    const next = this.nextCursor || this.pageIndex < this.pages.length - 1 ? "  •  ENTER: próxima" : "";
-    const previous = this.pageIndex > 0 ? "  •  ↑ anterior" : "";
+    const screens = Math.max(1, Math.ceil(this.entries.length / this.screenSize));
+    const position = this.entries.length ? `Tela ${this.screen + 1} de ${screens}` : "Histórico";
+    const next = this.nextCursor || (this.screen + 1) * this.screenSize < this.entries.length ? "  •  ENTER: próxima" : "";
+    const previous = this.screen > 0 ? "  •  ↑ anterior" : "";
     this.hint?.setText(`${position}${previous}${next}  •  ESC / B: voltar`);
   }
 

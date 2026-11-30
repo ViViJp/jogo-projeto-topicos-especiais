@@ -45,6 +45,7 @@ export function selectForSend(queue: StoredResultJob[], activeOwnerId: string | 
 export function stampRetry(queue: StoredResultJob[], operationId: string, ownerId: string, nextRetryAt: number): StoredResultJob[];
 export function earliestRetry(queue: StoredResultJob[], ownerId: string, now: number): number | null;
 export function pumpAllowed(online: boolean): boolean;
+export function onlineWatch(listening: boolean, online: boolean, hasPending: boolean): { listen: boolean; armed: boolean };
 export function retryDelay(failures: number, opponentStillPresent: boolean): number;
 export function attemptDisposition(response: string | AttemptResponse, kind?: StoredResultJob["kind"]): "confirmed" | "permanent" | "temporary";
 export function applyAttempt(queue: StoredResultJob[], job: StoredResultJob, response: AttemptResponse): { disposition: "confirmed" | "permanent" | "temporary"; queue: StoredResultJob[] };

@@ -50,10 +50,10 @@ export class MatchService {
     return crypto.randomUUID();
   }
 
-  static create(operationId: string): Promise<MatchApiResult<RemoteMatch>> {
+  static create(operationId: string, intent?: "rematch"): Promise<MatchApiResult<RemoteMatch>> {
     return MatchService.request("/matches", {
       method: "POST",
-      body: JSON.stringify({ operationId }),
+      body: JSON.stringify(intent ? { operationId, intent } : { operationId }),
     });
   }
 

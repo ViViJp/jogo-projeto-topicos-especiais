@@ -15,6 +15,8 @@ export class NotificationCenterScene extends Phaser.Scene {
   private selected = 0;
   private page = 0;
   private nextCursor: string | null = null;
+  private migrationCursor: string | null = null;
+  private migrationAttempts = 0;
   private loadingPage = false;
   private readonly pageSize = 8;
   private ready = false;
@@ -78,7 +80,7 @@ export class NotificationCenterScene extends Phaser.Scene {
 
   private async loadCenter(generation: number): Promise<void> {
     const [notes, preferences] = await Promise.all([
-      NotificationService.list(),
+      NotificationService.list(null, this.migrationCursor),
       NotificationService.preferences(),
     ]);
     if (generation !== this.loadGeneration) return;
@@ -86,6 +88,17 @@ export class NotificationCenterScene extends Phaser.Scene {
       this.status?.setText("Não foi possível abrir a central.").setColor("#ff8a8a");
       return;
     }
+    if (notes.value.migrationPending) {
+      this.migrationCursor = notes.value.migrationCursor || null;
+      this.migrationAttempts += 1;
+      if (this.migrationAttempts > 6) {
+        this.status?.setText("Ainda há avisos antigos sendo organizados. Abra de novo em instantes.").setColor("#FFD37C");
+        return;
+      }
+      await this.loadCenter(generation);
+      return;
+    }
+    this.migrationCursor = null;
     this.absorb(notes.value.items);
     this.nextCursor = notes.value.nextCursor;
     this.preferences = preferences.value;
@@ -122,6 +135,9 @@ export class NotificationCenterScene extends Phaser.Scene {
   }
 
   private render(): void {
+    const lastPage = Math.max(0, Math.ceil(this.items.length / this.pageSize) - 1);
+    if (this.page > lastPage) this.page = lastPage;
+    if (this.selected >= this.optionCount()) this.selected = 0;
     this.lines.forEach((line) => line.destroy());
     this.lines = [];
     const enabled = Boolean(this.preferences?.categories.ending && this.preferences?.channels.email);
@@ -171,8 +187,17 @@ export class NotificationCenterScene extends Phaser.Scene {
       this.status?.setText("Não foi possível carregar a próxima página.").setColor("#ff8a8a");
       return;
     }
+    const before = this.items.length;
+    const previousCursor = this.nextCursor;
     this.absorb(notes.value.items);
     this.nextCursor = notes.value.nextCursor;
+    if ((!notes.value.items.length || this.items.length === before) && this.nextCursor && this.nextCursor !== previousCursor) {
+      return this.showMore();
+      if (this.page > 0) this.page -= 1;
+      this.status?.setText("Não há mais notificações nesta página.").setColor("#8892b0");
+      this.render();
+      return;
+    }
     this.page = nextPage;
     this.selected = 0;
     this.render();

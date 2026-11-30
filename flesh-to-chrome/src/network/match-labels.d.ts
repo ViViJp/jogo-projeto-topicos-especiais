@@ -14,4 +14,6 @@ export function historyVerdict(item: {
   result?: { winnerUserId?: string | null; reason?: string | null } | null;
 }, userId: string): string;
 
+export function rematchGate(match: { state?: string; resultStatus?: string } | null): { allowed: boolean; reason: string };
+
 export function appendHistory<T extends { matchId: string }>(seen: string[], items: T[]): { ids: string[]; items: T[] };

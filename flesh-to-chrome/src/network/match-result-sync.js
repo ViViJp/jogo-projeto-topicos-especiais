@@ -89,6 +89,12 @@ function pumpAllowed(online) {
   return online !== false;
 }
 
+function onlineWatch(listening, online, hasPending) {
+  if (online !== false || !hasPending) return { listen: false, armed: false };
+  if (listening) return { listen: false, armed: true };
+  return { listen: true, armed: true };
+}
+
 function retryDelay(failures, opponentStillPresent) {
   if (opponentStillPresent) return 15_000;
   return Math.min(8_000, 500 * (2 ** Math.max(0, failures - 1)));
@@ -236,6 +242,7 @@ module.exports = {
   pendingNotice,
   releaseOwnerListeners,
   earliestRetry,
+  onlineWatch,
   pumpAllowed,
   requestPump,
   retryDelay,

@@ -39,6 +39,7 @@ function conditionalFailure() {
 class PageDb {
   constructor(items = []) {
     this.items = items.map((item) => ({ ...item }));
+    this.failTransactions = 0;
   }
 
   key(value) {
@@ -66,7 +67,34 @@ class PageDb {
     if (commandValue instanceof UpdateCommand) {
       const current = this.find(input.Key);
       if (!current) conditionalFailure();
-      current.readAt = input.ExpressionAttributeValues[":now"];
+      if (input.ExpressionAttributeValues[":now"]) current.readAt = input.ExpressionAttributeValues[":now"];
+      if (input.ExpressionAttributeValues[":feed"]) current.feedSk = input.ExpressionAttributeValues[":feed"];
+      return {};
+    }
+    if (commandValue instanceof TransactWriteCommand) {
+      if (this.failTransactions > 0) {
+        this.failTransactions -= 1;
+        const error = new Error("cancelled");
+        error.name = "TransactionCanceledException";
+        throw error;
+      }
+      const puts = (input.TransactItems || []).map((entry) => entry.Put).filter(Boolean);
+      const updates = (input.TransactItems || []).map((entry) => entry.Update).filter(Boolean);
+      if (puts.some((put) => put.ConditionExpression && this.find(put.Item))) {
+        const error = new Error("cancelled");
+        error.name = "TransactionCanceledException";
+        throw error;
+      }
+      if (updates.some((update) => !this.find(update.Key))) {
+        const error = new Error("cancelled");
+        error.name = "TransactionCanceledException";
+        throw error;
+      }
+      for (const put of puts) this.items.push({ ...put.Item });
+      for (const update of updates) {
+        const current = this.find(update.Key);
+        if (update.ExpressionAttributeValues[":now"]) current.readAt = update.ExpressionAttributeValues[":now"];
+      }
       return {};
     }
     if (commandValue instanceof QueryCommand) {
@@ -216,6 +244,100 @@ function preferences(revision, changes = {}) {
   assert.equal(auditNextBody.items.length, 5);
   assert.equal(auditNextBody.items.some((item) => auditPageBody.items.some((seen) => seen.id === item.id)), false);
   assert.ok(auditPageBody.items[0].at > auditPageBody.items[1].at);
+  const foreign = await communications.handler(http("GET", "/me/notifications", undefined, {
+    cursor: Buffer.from(JSON.stringify({ pk: "other", sk: "FEED#2026-11-01T00:00:00.000Z#x" })).toString("base64"),
+  }));
+  assert.equal(foreign.statusCode, 422);
+  const wrongKind = await auditoria.handler(http("GET", "/me/audit-events", undefined, {
+    cursor: Buffer.from(JSON.stringify({ pk: "player-1", sk: "NOTE#event-1" })).toString("base64"),
+  }));
+  assert.equal(wrongKind.statusCode, 422);
+
+  const orphanDb = new PageDb([{
+    pk: "player-1",
+    sk: "NOTE#orphan",
+    id: "orphan",
+    category: "campaign",
+    target: "game",
+    createdAt: "2026-11-20T00:00:00.000Z",
+    readAt: null,
+    expiresAt: "2026-12-31T00:00:00.000Z",
+  }]);
+  communications.__test.setClients(orphanDb, { send: async () => ({}) });
+  const healed = JSON.parse((await communications.handler(http("GET", "/me/notifications"))).body);
+  assert.equal(healed.items[0].id, "orphan");
+  assert.ok(orphanDb.find({ pk: "player-1", sk: "FEED#2026-11-20T00:00:00.000Z#orphan" }));
+  assert.equal(orphanDb.find({ pk: "player-1", sk: "NOTE#orphan" }).feedSk, "FEED#2026-11-20T00:00:00.000Z#orphan");
+
+  const failed = new PageDb([]);
+  failed.failTransactions = 1;
+  communications.__test.setClients(failed, { send: async () => ({}) });
+  await assert.rejects(
+    () => communications.__test.putNote("player-1", "boom", "campaign", "game", new Date("2026-11-02T00:00:00.000Z")),
+    (error) => error.name === "NoteMissing",
+  );
+  assert.equal(failed.items.length, 0, "falha na transação não deixa aviso pela metade");
+  await communications.__test.putNote("player-1", "boom", "campaign", "game", new Date("2026-11-02T00:00:00.000Z"));
+  await communications.__test.putNote("player-1", "boom", "campaign", "game", new Date("2026-11-02T00:00:00.000Z"));
+  assert.equal(failed.items.filter((item) => item.sk.startsWith("NOTE#")).length, 1);
+  assert.equal(failed.items.filter((item) => item.sk.startsWith("FEED#")).length, 1);
+
+  const legacy = [];
+  for (let index = 0; index < 25; index += 1) {
+    legacy.push({
+      pk: "player-1",
+      sk: `NOTE#old-${index}`,
+      id: `old-${index}`,
+      category: "match",
+      target: "game",
+      createdAt: `2026-10-${String(index + 1).padStart(2, "0")}T00:00:00.000Z`,
+      readAt: null,
+      expiresAt: "2026-12-31T00:00:00.000Z",
+    });
+  }
+  legacy.push({
+    pk: "player-1",
+    sk: "NOTE#legacy-new",
+    id: "legacy-new",
+    category: "match",
+    target: "game",
+    createdAt: "2026-11-26T00:00:00.000Z",
+    readAt: null,
+    expiresAt: "2026-12-31T00:00:00.000Z",
+  });
+  const legacyDb = new PageDb(legacy);
+  communications.__test.setClients(legacyDb, { send: async () => ({}) });
+  const legacyFirst = JSON.parse((await communications.handler(http("GET", "/me/notifications"))).body);
+  const legacySecond = JSON.parse((await communications.handler(http("GET", "/me/notifications", undefined, { cursor: legacyFirst.nextCursor }))).body);
+  const legacyIds = [...legacyFirst.items, ...legacySecond.items].map((item) => item.id);
+  assert.equal(legacyFirst.items[0].id, "legacy-new");
+  assert.equal(new Set(legacyIds).size, 26);
+  assert.equal(legacyIds.filter((id) => id.startsWith("old-")).length, 25);
+  assert.equal(legacyDb.items.filter((item) => item.sk.startsWith("FEED#")).length, 26);
+
+  const crowded = [];
+  for (let index = 0; index < 90; index += 1) {
+    const at = new Date(Date.UTC(2026, 0, 1) + index * 60 * 60 * 1000).toISOString();
+    crowded.push({
+      pk: "player-1",
+      sk: `EVENT#${at}#e-${index}`,
+      id: `e-${index}`,
+      type: index === 0 ? "campaign.saved" : "match.finished",
+      resource: "resource",
+      result: "ok",
+      at,
+      correlation: `e-${index}`,
+    });
+  }
+  auditoria.__test.setClients(new PageDb(crowded));
+  const limited = JSON.parse((await auditoria.handler(http("GET", "/me/audit-events", undefined, { type: "campaign.saved" }))).body);
+  assert.equal(limited.items.length, 0);
+  assert.ok(limited.nextCursor);
+  const continued = JSON.parse((await auditoria.handler(http("GET", "/me/audit-events", undefined, {
+    type: "campaign.saved",
+    cursor: limited.nextCursor,
+  }))).body);
+  assert.deepEqual(continued.items.map((item) => item.id), ["e-0"]);
 
   console.log("pages ok");
 })().catch((error) => {

@@ -20,8 +20,16 @@ interface ServiceResult<T> {
 }
 
 export class NotificationService {
-  static list(cursor?: string | null): Promise<ServiceResult<{ items: GameNotification[]; nextCursor: string | null }>> {
-    const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
+  static list(cursor?: string | null, migrationCursor?: string | null): Promise<ServiceResult<{
+    items: GameNotification[];
+    nextCursor: string | null;
+    migrationPending?: boolean;
+    migrationCursor?: string | null;
+  }>> {
+    const params = new URLSearchParams();
+    if (cursor) params.set("cursor", cursor);
+    if (migrationCursor) params.set("migrationCursor", migrationCursor);
+    const query = params.size ? `?${params.toString()}` : "";
     return NotificationService.request(`/me/notifications${query}`);
   }
 

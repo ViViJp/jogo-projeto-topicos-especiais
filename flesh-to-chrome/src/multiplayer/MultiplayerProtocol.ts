@@ -80,6 +80,14 @@ export interface RematchOfferMessage {
   sentAt: number;
 }
 
+export interface RematchAckMessage {
+  type: "rematch-ack";
+  protocolVersion: typeof MULTIPLAYER_PROTOCOL_VERSION;
+  inviteCode: string;
+  matchId: string;
+  sentAt: number;
+}
+
 export type MultiplayerMessage =
   | PeerStateMessage
   | RacePrepareMessage
@@ -88,7 +96,8 @@ export type MultiplayerMessage =
   | RaceStartMessage
   | RaceFinishMessage
   | RaceDnfMessage
-  | RematchOfferMessage;
+  | RematchOfferMessage
+  | RematchAckMessage;
 
 export type WebRtcSignal =
   | { type: "presence"; requestReply: boolean }
@@ -166,6 +175,7 @@ export function isMultiplayerMessage(value: unknown): value is MultiplayerMessag
     case "race-dnf":
       return hasValidRaceId(value);
     case "rematch-offer":
+    case "rematch-ack":
       return isIdentifier(value.inviteCode) && isIdentifier(value.matchId) && isTimestamp(value.sentAt);
     default:
       return false;

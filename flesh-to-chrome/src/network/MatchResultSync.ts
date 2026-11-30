@@ -10,6 +10,7 @@ import {
   markSceneClosed,
   mergeStores,
   migrateStore,
+  onlineWatch,
   pumpAllowed,
   releaseOwnerListeners,
   requestPump,
@@ -29,6 +30,7 @@ export class MatchResultSync {
   private static listeners = new Map<string, Listener>();
   private static timer: number | undefined;
   private static pumping = false;
+  private static onlineWatching = false;
   private static pendingPumps: { ownerId?: string | null; delay: number; retry?: boolean }[] = [];
 
   static enqueue(job: {
@@ -86,14 +88,18 @@ export class MatchResultSync {
 
   private static scheduleEligible(ownerId: string | null): void {
     if (!ownerId) return;
-    const online = typeof navigator === "undefined" ? true : navigator.onLine;
-    if (!pumpAllowed(online)) {
-      MatchResultSync.schedule(5_000, ownerId, true);
-      window.addEventListener("online", () => MatchResultSync.scheduleEligible(ownerId), { once: true });
-      return;
-    }
-    const now = Date.now();
     const queue = MatchResultSync.store[ownerId] || [];
+    const hasPending = queue.some((job) => job.status === "pending");
+    const online = typeof navigator === "undefined" ? true : navigator.onLine;
+    const watch = onlineWatch(MatchResultSync.onlineWatching, online, hasPending);
+    if (watch.listen) {
+      MatchResultSync.onlineWatching = true;
+      window.addEventListener("online", MatchResultSync.resumeAfterOnline, { once: true });
+    } else if (!watch.armed) {
+      MatchResultSync.onlineWatching = false;
+    }
+    if (!hasPending || !pumpAllowed(online)) return;
+    const now = Date.now();
     if (selectForSend(queue, ownerId, now)) {
       MatchResultSync.schedule(0, ownerId);
       return;
@@ -101,6 +107,11 @@ export class MatchResultSync {
     const wait = earliestRetry(queue, ownerId, now);
     if (wait != null) MatchResultSync.schedule(wait, ownerId, true);
   }
+
+  private static readonly resumeAfterOnline = (): void => {
+    MatchResultSync.onlineWatching = false;
+    MatchResultSync.scheduleEligible(CloudSession.current()?.profile.id || null);
+  };
 
   private static schedule(delay: number, ownerId: string | null = null, retry = false): void {
     const decision = requestPump(
@@ -121,7 +132,7 @@ export class MatchResultSync {
     const ownerId = CloudSession.current()?.profile.id || null;
     const online = typeof navigator === "undefined" ? true : navigator.onLine;
     if (!pumpAllowed(online)) {
-      if (ownerId) MatchResultSync.schedule(5_000, ownerId, true);
+      MatchResultSync.scheduleEligible(ownerId);
       return;
     }
     const now = Date.now();

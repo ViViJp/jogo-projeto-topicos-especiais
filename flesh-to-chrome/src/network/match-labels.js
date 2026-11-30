@@ -49,6 +49,14 @@ function historyVerdict(item, userId) {
   return winner === userId ? "VITÓRIA" : "DERROTA";
 }
 
+function rematchGate(match) {
+  if (!match || match.state === "lobby" || match.state === "running" || match.resultStatus === "pending" || match.resultStatus === "none") {
+    return { allowed: false, reason: "CLASSIFICAÇÃO AINDA EM PROCESSAMENTO" };
+  }
+  if (match.state === "finished" || match.state === "cancelled") return { allowed: true, reason: "" };
+  return { allowed: false, reason: "CLASSIFICAÇÃO AINDA EM PROCESSAMENTO" };
+}
+
 function appendHistory(seen, items) {
   const ids = new Set(seen);
   const next = [];
@@ -60,4 +68,4 @@ function appendHistory(seen, items) {
   return { ids: [...ids], items: next };
 }
 
-module.exports = { appendHistory, historyVerdict, resultPanelCopy };
+module.exports = { appendHistory, historyVerdict, rematchGate, resultPanelCopy };

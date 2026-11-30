@@ -8,6 +8,7 @@ function command(name) {
 const GetCommand = command("GetCommand");
 const PutCommand = command("PutCommand");
 const UpdateCommand = command("UpdateCommand");
+const TransactWriteCommand = command("TransactWriteCommand");
 const originalLoad = Module._load;
 Module._load = function load(request, parent, isMain) {
   if (request === "@aws-sdk/client-dynamodb") return { DynamoDBClient: class {} };
@@ -20,6 +21,7 @@ Module._load = function load(request, parent, isMain) {
       GetCommand,
       PutCommand,
       QueryCommand: command("QueryCommand"),
+      TransactWriteCommand,
       UpdateCommand,
     };
   }
@@ -96,6 +98,16 @@ class EventDb {
       const key = this.key(input.Item);
       if (input.ConditionExpression && this.items.has(key)) conditionalFailure();
       this.items.set(key, { ...input.Item });
+      return {};
+    }
+    if (commandValue instanceof TransactWriteCommand) {
+      const puts = (input.TransactItems || []).map((item) => item.Put).filter(Boolean);
+      if (puts.some((put) => put.ConditionExpression && this.items.has(this.key(put.Item)))) {
+        const error = new Error("cancelled");
+        error.name = "TransactionCanceledException";
+        throw error;
+      }
+      for (const put of puts) this.items.set(this.key(put.Item), { ...put.Item });
       return {};
     }
     conditionalFailure();

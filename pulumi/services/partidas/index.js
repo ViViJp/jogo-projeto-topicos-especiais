@@ -5,6 +5,7 @@ const { generateCode, normalizeCode, hashCode } = require("./codes");
 const { buildRaceResult, incompleteConfirmation, normalizeParticipant, submissionsAgree } = require("./results");
 const { consumeDecision, issueDecision } = require("./ticket");
 const { PRESENCE_LEASE_MS, participantIds, presenceFresh, presenceState, allParticipantsStale, awardDisconnectAllowed } = require("./lease");
+const { rematchBlocked } = require("./rematch");
 
 const db = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const table = process.env.TABLE_NAME;
@@ -137,6 +138,7 @@ exports.handler = async (event) => {
         result: body.result,
         observedOpponent: body.observedOpponent,
         ...(body.disconnect === true ? { disconnect: true } : {}),
+        ...(body.intent === "rematch" ? { intent: "rematch" } : {}),
       }))
       .digest("hex");
     if (body.operationId) {
@@ -147,7 +149,7 @@ exports.handler = async (event) => {
       }
     }
 
-    if (method === "POST" && path === "/matches") return createMatch(userId, body.operationId, mark);
+    if (method === "POST" && path === "/matches") return createMatch(userId, body.operationId, mark, body, requestId);
     if (method === "POST" && path === "/matches/join") return joinMatch(userId, body, mark, requestId);
 
     const ready = path.match(/^\/matches\/([^/]+)\/ready$/);
@@ -313,10 +315,13 @@ async function listResults(event, userId) {
   });
 }
 
-async function createMatch(userId, operationId, mark) {
+async function createMatch(userId, operationId, mark, body, requestId) {
   const active = await getKey(`USER#${userId}`, "ACTIVE");
   if (active) {
     const old = await getKey(`MATCH#${active.matchId}`, "META");
+    if (body?.intent === "rematch" && rematchBlocked(old)) {
+      return fail(409, "MATCH_ACTIVE", "A classificação da partida anterior ainda está em processamento.", requestId);
+    }
     if (old && (old.state === "lobby" || old.state === "running")) {
       const lobbyExpired = old.state === "lobby" && old.lobbyExpiresAt <= nowIso();
       if (!lobbyExpired && !allParticipantsStale(old)) {
