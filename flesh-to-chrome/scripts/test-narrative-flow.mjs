@@ -332,8 +332,9 @@ const accountSnapshot = accountSave.createPreGateSave();
 accountSave.markEndingReached("chrome");
 assert.equal(accountSave.restorePreGateSave(), null,
   "conta autenticada não pode regredir localmente antes da confirmação remota");
-assert.ok(accountSave.restorePreGateSave({ ...accountSnapshot, preGateSave: null }),
-  "resposta confirmada de restore-gate deve ser aplicada ao cache da conta");
+assert.ok(accountSave.restorePreGateSave({ ...accountSnapshot, preGateSave: accountSnapshot }));
+assert.ok(accountSave.get().preGateSave,
+  "a resposta confirmada de restore-gate já preserva o snapshot, sem outra sincronização");
 
 const read = (relativePath) => fs.readFileSync(path.join(projectDirectory, relativePath), "utf8");
 const main = read("src/main.ts");

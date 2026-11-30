@@ -34,7 +34,7 @@ Todas as rotas de campanha exigem sessão autenticada; sem sessão, responder `4
 | `GET /me/campaign` | Sessão | `200` com campanha, estado, versão e revisão; `404` sem save. |
 | `PUT /me/campaign` | `operationId`, `expectedRevision`, `schemaVersion`, `source`, `state` | Criação `201` ou atualização `200`; validações RN01–RN06 e auditoria da mudança. |
 | `POST /me/campaign/reset` | `operationId`, `expectedRevision`, `confirmed: true` | `200` com estado inicial e nova revisão; exige confirmação na UI; preserva cosméticos. |
-| `POST /me/campaign/restore-gate` | `operationId`, `expectedRevision` | `200` com snapshot restaurado e nova revisão; `409` sem snapshot. |
+| `POST /me/campaign/restore-gate` | `operationId`, `expectedRevision` | `200` com o estado pré-Portão, o snapshot preservado e nova revisão; `409` sem snapshot. |
 
 `state` é o objeto definido integralmente em [08-modelagem-de-dados.md](08-modelagem-de-dados.md). `source` distingue `online`, `local-sync` e `guest-import`; não autoriza acesso nem comprova eventos offline. Não enviar créditos transitórios como consolidados. Memória coletada vai para `descent.pendingMemory`; só a conclusão da retirada a transfere para `descent.memories`. Morte, reinício manual ou saída anterior limpam a pendente, sem apagar consolidadas. Ao carregar após saída, normalizar a coleta pendente da sessão anterior antes de retomar/sincronizar; não depender de um pedido enviado durante o fechamento do navegador. Validar a transição conjunta com implantes/corpo. O backend deriva eventos críticos das transições aceitas, em vez de disponibilizar um endpoint público para escrever logs arbitrários.
 

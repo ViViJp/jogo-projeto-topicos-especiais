@@ -1,4 +1,11 @@
 const stages = ["esgoto", "industrial", "meio-urbano", "corporativo", "topo"];
+const phasesByStage = {
+  esgoto: ["fase1"],
+  industrial: ["fase2-intro", "fase2"],
+  "meio-urbano": ["fase3"],
+  corporativo: ["fase4"],
+  topo: ["fase5"],
+};
 const implantOrder = ["pernas", "bracos", "olhos", "propulsores"];
 const removalOrder = ["propulsores", "olhos", "bracos", "pernas"];
 const memoryOrder = ["quem-alex-era", "rua-voz", "amigos", "familia"];
@@ -59,26 +66,23 @@ function creditsFor(save, reached) {
   return { total: ids.length * 10, consolidatedIds: ids };
 }
 
-function stageFor(save) {
-  const byPhase = {
-    fase1: "esgoto",
-    "fase2-intro": "industrial",
-    fase2: "industrial",
-    fase3: "meio-urbano",
-    fase4: "corporativo",
-    fase5: "topo",
-  };
-  return byPhase[save.currentPhaseId] || "esgoto";
+function stageForPhase(phaseId) {
+  return Object.entries(phasesByStage).find(([, phases]) => phases.includes(phaseId))?.[0] || null;
 }
 
-function phaseForStage(stageId) {
-  return {
-    esgoto: "fase1",
-    industrial: "fase2-intro",
-    "meio-urbano": "fase3",
-    corporativo: "fase4",
-    topo: "fase5",
-  }[stageId] || "fase1";
+function stageFor(save) {
+  return stageForPhase(save.currentPhaseId) || "esgoto";
+}
+
+function phaseFor(stageId, phaseId) {
+  const allowed = phasesByStage[stageId] || ["fase1"];
+  return allowed.includes(phaseId) ? phaseId : allowed[0];
+}
+
+function phaseIdFromCheckpoint(checkpointId) {
+  if (typeof checkpointId !== "string") return null;
+  const phaseId = checkpointId.split(":")[0];
+  return stageForPhase(phaseId) ? phaseId : null;
 }
 
 function checkpointFor(save) {
@@ -154,7 +158,7 @@ function baseState(save, includeSnapshot) {
   };
 }
 
-function toApiState(save, includeSnapshot = true) {
+function buildApiState(save, includeSnapshot = true) {
   const base = baseState(save, includeSnapshot);
   if (save.endingReached === "chrome") {
     return {
@@ -240,10 +244,20 @@ function toApiState(save, includeSnapshot = true) {
   };
 }
 
+function toApiState(save, includeSnapshot = true) {
+  const state = buildApiState(save, includeSnapshot);
+  return { ...state, phaseId: phaseFor(state.stageId, save.currentPhaseId) };
+}
+
 function fromApiState(state, includeSnapshot = true) {
   const implants = Array.isArray(state?.implants) ? state.implants : [];
   const point = state?.resumePoint;
-  const checkpoint = point?.kind === "checkpoint"
+  const checkpointPhase = phaseIdFromCheckpoint(state?.checkpointId);
+  const declaredPhase = phaseFor(state?.stageId, state?.phaseId);
+  const sameStage = Boolean(checkpointPhase && stageForPhase(checkpointPhase) === state?.stageId);
+  const currentPhaseId = sameStage ? checkpointPhase : declaredPhase;
+  const coordinatesMatchPhase = point?.kind === "checkpoint" && (!sameStage || checkpointPhase === currentPhaseId);
+  const checkpoint = coordinatesMatchPhase
     ? { x: Number(point.x) || 0, y: Number(point.y) || 0 }
     : { x: 0, y: 0 };
   const descent = state?.descent || {};
@@ -257,14 +271,14 @@ function fromApiState(state, includeSnapshot = true) {
   const recoveredFragmentIds = fragmentOrder.slice(0, completedCount);
   const retryUsedPhaseIds = Object.entries(descent.retryUsedByStage || {})
     .filter(([, used]) => used)
-    .map(([stageId]) => phaseForStage(stageId))
+    .map(([stageId]) => phaseFor(stageId))
     .filter((phaseId) => descentPhaseOrder.includes(phaseId));
   const preGateSave = includeSnapshot && state?.preGateSnapshot
     ? fromApiState({ ...state.preGateSnapshot, preGateSnapshot: null }, false)
     : null;
   return {
     version: 1,
-    currentPhaseId: phaseForStage(state?.stageId),
+    currentPhaseId,
     checkpoint: {
       ...checkpoint,
       consolidatedCreditIds: [...(state?.credits?.consolidatedIds || [])],

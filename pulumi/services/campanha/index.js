@@ -1,6 +1,6 @@
 const { DynamoDBClient } = require("@aws-sdk/client-dynamodb");
 const { DynamoDBDocumentClient, GetCommand, TransactWriteCommand } = require("@aws-sdk/lib-dynamodb");
-const { validateState, validateTransition, fingerprint } = require("./rules");
+const { validateState, validateTransition, fingerprint, restoreGateState } = require("./rules");
 
 const db = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const table = process.env.TABLE_NAME;
@@ -200,10 +200,11 @@ exports.handler = async (event) => {
       return await save(userId, body, current, requestId, "campaign.reset", mark, false);
     }
     if (method === "POST" && path === "/me/campaign/restore-gate") {
-      if (!current?.state?.preGateSnapshot) {
+      const restored = restoreGateState(current?.state);
+      if (!restored) {
         return fail(409, "NO_SNAPSHOT", "Campanha sem snapshot pré-Portão.", requestId);
       }
-      body.state = current.state.preGateSnapshot;
+      body.state = restored;
       body.schemaVersion = current.schemaVersion;
       body.source = "online";
       return await save(userId, body, current, requestId, "campaign.restored", mark, false);
