@@ -1,6 +1,13 @@
 const crypto = require("crypto");
 
 const stages = ["esgoto", "industrial", "meio-urbano", "corporativo", "topo"];
+const phasesByStage = {
+  esgoto: ["fase1"],
+  industrial: ["fase2-intro", "fase2"],
+  "meio-urbano": ["fase3"],
+  corporativo: ["fase4"],
+  topo: ["fase5"],
+};
 const implants = ["pernas", "bracos", "olhos", "propulsores"];
 const memories = ["quem-alex-era", "rua-voz", "amigos", "familia"];
 const removals = ["propulsores", "olhos", "bracos", "pernas"];
@@ -96,6 +103,20 @@ function validateState(state) {
   }
   if (!["ascent", "descent", "epilogue", "ending"].includes(state.phase)) return "fase inválida";
   if (!stages.includes(state.stageId)) return "setor inválido";
+  if (state.phaseId !== undefined && state.phaseId !== null) {
+    const allowed = phasesByStage[state.stageId] || [];
+    if (!allowed.includes(state.phaseId)) return "identificador de fase inválido";
+  }
+  if (typeof state.checkpointId === "string" && state.checkpointId) {
+    const [prefix, rawX, rawY] = state.checkpointId.split(":");
+    const knownPhase = (phasesByStage[state.stageId] || []).includes(prefix);
+    if (knownPhase && state.phaseId && prefix !== state.phaseId) return "checkpoint de outra fase";
+    if (knownPhase && state.resumePoint?.kind === "checkpoint") {
+      if (Number(rawX) !== state.resumePoint.x || Number(rawY) !== state.resumePoint.y) {
+        return "checkpoint incompatível com a posição";
+      }
+    }
+  }
   if (state.checkpointId !== null && (typeof state.checkpointId !== "string" || !state.checkpointId)) {
     return "checkpoint inválido";
   }
@@ -254,8 +275,15 @@ function validateTransition(previous, next) {
   return "";
 }
 
+function restoreGateState(state) {
+  const snapshot = state?.preGateSnapshot;
+  if (!snapshot || typeof snapshot !== "object" || Array.isArray(snapshot)) return null;
+  const preserved = { ...snapshot, preGateSnapshot: null };
+  return { ...preserved, preGateSnapshot: preserved };
+}
+
 function fingerprint(payload) {
   return crypto.createHash("sha256").update(JSON.stringify(stable(payload))).digest("hex");
 }
 
-module.exports = { validateState, validateTransition, fingerprint, implants, memories };
+module.exports = { validateState, validateTransition, fingerprint, restoreGateState, implants, memories };

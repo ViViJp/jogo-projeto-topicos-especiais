@@ -1,6 +1,6 @@
 const { DynamoDBClient } = require("@aws-sdk/client-dynamodb");
 const { DynamoDBDocumentClient, GetCommand, TransactWriteCommand } = require("@aws-sdk/lib-dynamodb");
-const { validateState, validateTransition, fingerprint } = require("./rules");
+const { validateState, validateTransition, fingerprint, restoreGateState } = require("./rules");
 
 const db = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const table = process.env.TABLE_NAME;
@@ -102,6 +102,15 @@ async function save(userId, body, current, requestId, eventType, mark, checkTran
     ConditionExpression: exists ? "revision = :expected" : "attribute_not_exists(pk)",
   };
   if (exists) campaignPut.ExpressionAttributeValues = { ":expected": body.expectedRevision };
+  const implantCount = Array.isArray(payload.state.implants) ? payload.state.implants.length : 0;
+  const removalCount = Array.isArray(payload.state.descent?.removals) ? payload.state.descent.removals.length : 0;
+  const milestoneKey = payload.state.ending
+    ? `ending-${payload.state.ending}`
+    : removalCount > 0
+      ? `removal-${removalCount}`
+      : payload.state.phase === "ascent" && implantCount > 0
+        ? `implant-${implantCount}`
+        : null;
 
   await db.send(
     new TransactWriteCommand({
@@ -120,6 +129,12 @@ async function save(userId, body, current, requestId, eventType, mark, checkTran
               result: "accepted",
               at: payload.updatedAt,
               correlation: body.operationId,
+              detail: {
+                phase: payload.state.phase,
+                stageId: payload.state.stageId,
+                ending: payload.state.ending,
+                milestoneKey,
+              },
             },
             ConditionExpression: "attribute_not_exists(pk)",
           },
@@ -185,10 +200,11 @@ exports.handler = async (event) => {
       return await save(userId, body, current, requestId, "campaign.reset", mark, false);
     }
     if (method === "POST" && path === "/me/campaign/restore-gate") {
-      if (!current?.state?.preGateSnapshot) {
+      const restored = restoreGateState(current?.state);
+      if (!restored) {
         return fail(409, "NO_SNAPSHOT", "Campanha sem snapshot pré-Portão.", requestId);
       }
-      body.state = current.state.preGateSnapshot;
+      body.state = restored;
       body.schemaVersion = current.schemaVersion;
       body.source = "online";
       return await save(userId, body, current, requestId, "campaign.restored", mark, false);
