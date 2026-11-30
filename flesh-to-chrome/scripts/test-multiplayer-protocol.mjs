@@ -67,6 +67,26 @@ assert.equal(protocol.isMultiplayerMessage({ ...validSnapshot, state: "teleporti
 
 assert.equal(
   protocol.isMultiplayerMessage({
+    type: "rematch-offer",
+    protocolVersion: version,
+    inviteCode: "ABCDE-23456",
+    matchId: raceId,
+    sentAt: now,
+  }),
+  true,
+);
+assert.equal(
+  protocol.isMultiplayerMessage({
+    type: "rematch-offer",
+    protocolVersion: version,
+    inviteCode: "convite inválido",
+    matchId: raceId,
+    sentAt: now,
+  }),
+  false,
+);
+assert.equal(
+  protocol.isMultiplayerMessage({
     type: "race-start",
     protocolVersion: version,
     raceId,
@@ -298,6 +318,10 @@ assert.match(multiplayerSource, /MatchService\.join/);
 assert.match(multiplayerSource, /MatchService\.ready/);
 assert.match(syncSource, /MatchService\.finish/);
 assert.match(multiplayerSource, /kind: "finish"/);
+assert.match(multiplayerSource, /rematch-offer/);
+assert.match(multiplayerSource, /RESULTADO PROVISÓRIO/);
+assert.match(syncSource, /stampRetry/);
+assert.match(syncSource, /scheduleEligible/);
 assert.match(multiplayerSource, /await resolveSignaling\(/,
   "a sinalização publicada deve ser resolvida antes de abrir o mesh");
 assert.doesNotMatch(multiplayerSource, /window\.location\.hostname}\/ws/,

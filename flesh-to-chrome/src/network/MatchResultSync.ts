@@ -4,21 +4,24 @@ import {
   LEGACY_NOTICE,
   StoredResultJob,
   applyAttempt,
+  earliestRetry,
   enqueueResult,
   finishPump,
   markSceneClosed,
   mergeStores,
   migrateStore,
+  pumpAllowed,
   releaseOwnerListeners,
   requestPump,
   retryDelay,
   selectForSend,
+  stampRetry,
   statusNotice,
 } from "./match-result-sync";
 
 const STORAGE_KEY = "flesh-to-chrome:match-result:v1";
 
-type Listener = (match: RemoteMatch) => void;
+type Listener = (match: RemoteMatch | null) => void;
 type Store = Record<string, StoredResultJob[]>;
 
 export class MatchResultSync {
@@ -43,7 +46,7 @@ export class MatchResultSync {
       [ownerId]: enqueueResult(queue, { ...job, ownerId }),
     };
     MatchResultSync.save();
-    MatchResultSync.schedule(0, ownerId);
+    MatchResultSync.scheduleEligible(ownerId);
   }
 
   static watch(operationId: string, listener: Listener): void {
@@ -64,7 +67,7 @@ export class MatchResultSync {
         .map((key) => [key, MatchResultSync.listeners.get(key)!]),
     );
     MatchResultSync.save();
-    MatchResultSync.schedule(0, ownerId);
+    MatchResultSync.scheduleEligible(ownerId);
   }
 
   static pendingNotice(): string | null {
@@ -77,8 +80,26 @@ export class MatchResultSync {
   static resume(): void {
     const loaded = MatchResultSync.read();
     if (loaded) MatchResultSync.store = mergeStores(MatchResultSync.store, loaded);
-    const ownerId = CloudSession.current()?.profile.id;
-    if (ownerId && selectForSend(MatchResultSync.store[ownerId] || [], ownerId)) MatchResultSync.schedule(0, ownerId);
+    const ownerId = CloudSession.current()?.profile.id || null;
+    MatchResultSync.scheduleEligible(ownerId);
+  }
+
+  private static scheduleEligible(ownerId: string | null): void {
+    if (!ownerId) return;
+    const online = typeof navigator === "undefined" ? true : navigator.onLine;
+    if (!pumpAllowed(online)) {
+      MatchResultSync.schedule(5_000, ownerId, true);
+      window.addEventListener("online", () => MatchResultSync.scheduleEligible(ownerId), { once: true });
+      return;
+    }
+    const now = Date.now();
+    const queue = MatchResultSync.store[ownerId] || [];
+    if (selectForSend(queue, ownerId, now)) {
+      MatchResultSync.schedule(0, ownerId);
+      return;
+    }
+    const wait = earliestRetry(queue, ownerId, now);
+    if (wait != null) MatchResultSync.schedule(wait, ownerId, true);
   }
 
   private static schedule(delay: number, ownerId: string | null = null, retry = false): void {
@@ -98,11 +119,21 @@ export class MatchResultSync {
   private static async pump(): Promise<void> {
     if (MatchResultSync.pumping) return;
     const ownerId = CloudSession.current()?.profile.id || null;
+    const online = typeof navigator === "undefined" ? true : navigator.onLine;
+    if (!pumpAllowed(online)) {
+      if (ownerId) MatchResultSync.schedule(5_000, ownerId, true);
+      return;
+    }
+    const now = Date.now();
     const queue = ownerId ? MatchResultSync.store[ownerId] || [] : [];
-    const job = selectForSend(queue, ownerId);
+    const job = selectForSend(queue, ownerId, now);
     if (!ownerId || !job || job.ownerId !== ownerId) {
       MatchResultSync.pendingPumps = MatchResultSync.pendingPumps.filter((item) => item.ownerId !== ownerId);
       MatchResultSync.armPending();
+      if (MatchResultSync.timer === undefined && ownerId) {
+        const wait = earliestRetry(queue, ownerId, now);
+        if (wait != null) MatchResultSync.schedule(wait, ownerId, true);
+      }
       return;
     }
     MatchResultSync.pumping = true;
@@ -123,18 +154,25 @@ export class MatchResultSync {
         const listener = MatchResultSync.listeners.get(`${job.ownerId}:${job.operationId}`);
         MatchResultSync.listeners.delete(`${job.ownerId}:${job.operationId}`);
         listener?.(response.value);
-        if (selectForSend(MatchResultSync.store[job.ownerId] || [], job.ownerId)) MatchResultSync.schedule(0, job.ownerId);
+        MatchResultSync.scheduleEligible(job.ownerId);
         return;
       }
       if (applied.disposition === "permanent") {
+        const listener = MatchResultSync.listeners.get(`${job.ownerId}:${job.operationId}`);
         MatchResultSync.listeners.delete(`${job.ownerId}:${job.operationId}`);
-        if (selectForSend(MatchResultSync.store[job.ownerId] || [], job.ownerId)) MatchResultSync.schedule(0, job.ownerId);
+        listener?.(null);
+        MatchResultSync.scheduleEligible(job.ownerId);
         return;
       }
-      const current = selectForSend(MatchResultSync.store[job.ownerId] || [], job.ownerId);
-      if (!current) return;
+      const current = (MatchResultSync.store[job.ownerId] || []).find((item) => item.operationId === job.operationId);
+      if (!current || current.status !== "pending") return;
       const opponentStillPresent = response.status === "conflict" && response.code === "MATCH_ACTIVE";
-      MatchResultSync.schedule(retryDelay(current.failures, opponentStillPresent), job.ownerId, true);
+      const delay = retryDelay(current.failures, opponentStillPresent);
+      MatchResultSync.replace(
+        job.ownerId,
+        stampRetry(MatchResultSync.store[job.ownerId] || [], job.operationId, job.ownerId, Date.now() + delay),
+      );
+      MatchResultSync.schedule(delay, job.ownerId, true);
     } finally {
       MatchResultSync.pumping = false;
       MatchResultSync.armPending();

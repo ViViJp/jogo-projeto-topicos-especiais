@@ -10,9 +10,12 @@ const {
   mergeStores,
   migrateStore,
   pendingNotice,
+  earliestRetry,
+  pumpAllowed,
   releaseOwnerListeners,
   requestPump,
   selectForSend,
+  stampRetry,
   statusNotice,
 } = require("./match-result-sync");
 
@@ -94,5 +97,19 @@ assert.equal(gate.start.ownerId, "conta-b", "a fila da conta nova é retomada ao
 assert.equal(gate.pending[0].ownerId, "conta-a");
 assert.equal(gate.pending[0].delay, 15_000, "o intervalo da conta anterior continua valendo");
 assert.deepEqual(releaseOwnerListeners(["conta-a:op-1", "conta-b:op-2"], "conta-a"), ["conta-b:op-2"]);
+
+const stamped = stampRetry(waiting.queue, "op-1", "conta-a", 20_000);
+assert.equal(selectForSend(stamped, "conta-a", 1_000).operationId, "op-2", "outra operação segue enquanto a primeira espera");
+assert.equal(selectForSend(stamped, "conta-a", 20_000).operationId, "op-1", "a espera termina no instante marcado");
+assert.equal(earliestRetry(stamped, "conta-a", 1_000), 19_000);
+assert.equal(pumpAllowed(false), false, "offline não dispara tentativa");
+assert.equal(pumpAllowed(true), true);
+const kept = mergeStores(
+  { "conta-a": stamped.filter((item) => item.ownerId === "conta-a") },
+  { "conta-a": stamped.map((item) => ({ ...item, nextRetryAt: null })) },
+);
+assert.equal(kept["conta-a"].find((item) => item.operationId === "op-1").nextRetryAt, 20_000, "troca de conta não antecipa a espera");
+assert.equal(selectForSend(kept["conta-a"], "conta-b", 1_000), null);
+assert.equal(kept["conta-a"].filter((item) => item.status === "rejected").length, 0);
 
 console.log("match result sync: erros definitivos, troca de conta e fila seguinte OK");

@@ -1,5 +1,6 @@
 const { DynamoDBClient } = require("@aws-sdk/client-dynamodb");
 const { DynamoDBDocumentClient, GetCommand, PutCommand, QueryCommand, UpdateCommand } = require("@aws-sdk/lib-dynamodb");
+const { collectMatchingPage, decodeCursor, encodeCursor } = require("../page");
 const { SESClient, SendEmailCommand } = require("@aws-sdk/client-ses");
 const { randomUUID } = require("crypto");
 
@@ -25,11 +26,51 @@ function readBody(event) {
   return JSON.parse(raw);
 }
 
+const preferenceCategories = ["welcome", "campaign", "ending", "match"];
+const preferenceChannels = ["game", "email"];
 const defaultPreferences = {
   categories: { welcome: true, campaign: true, ending: true, match: true },
   channels: { game: true, email: false },
   revision: 0,
 };
+
+function validatePreferences(body) {
+  if (!Number.isInteger(body?.expectedRevision) || body.expectedRevision < 0) return "expectedRevision inválido";
+  const preferences = body.preferences;
+  if (!preferences || typeof preferences !== "object" || Array.isArray(preferences)) return "preferências ausentes";
+  if (!preferences.categories || typeof preferences.categories !== "object" || Array.isArray(preferences.categories)) {
+    return "categories ausente";
+  }
+  if (!preferences.channels || typeof preferences.channels !== "object" || Array.isArray(preferences.channels)) {
+    return "channels ausente";
+  }
+  if (preferenceCategories.some((key) => typeof preferences.categories[key] !== "boolean")) return "categories inválido";
+  if (preferenceChannels.some((key) => typeof preferences.channels[key] !== "boolean")) return "channels inválido";
+  return "";
+}
+
+function cleanPreferences(body) {
+  return {
+    categories: Object.fromEntries(preferenceCategories.map((key) => [key, body.preferences.categories[key]])),
+    channels: Object.fromEntries(preferenceChannels.map((key) => [key, body.preferences.channels[key]])),
+    revision: body.expectedRevision + 1,
+  };
+}
+
+function noteExpired(item, now = new Date()) {
+  if (item.expiresAt && item.expiresAt <= now.toISOString()) return true;
+  return Number.isInteger(item.ttl) && item.ttl <= Math.floor(now.getTime() / 1000);
+}
+
+function noteView(item) {
+  return {
+    id: item.id,
+    category: item.category,
+    target: item.target,
+    createdAt: item.createdAt,
+    read: Boolean(item.readAt),
+  };
+}
 
 exports.handler = async (event) => {
   if (Array.isArray(event.Records)) return consumeQueue(event.Records);
@@ -45,26 +86,22 @@ exports.handler = async (event) => {
 
   try {
     if (method === "GET" && path === "/me/notifications") {
-      const out = await db.send(
-        new QueryCommand({
-          TableName: table,
-          KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
-          ExpressionAttributeValues: { ":pk": userId, ":prefix": "NOTE#" },
-          Limit: 20,
-          ScanIndexForward: false,
-        })
+      const decoded = decodeCursor(event.queryStringParameters?.cursor);
+      if (decoded.invalid) return fail(422, "INVALID", "Cursor inválido.", requestId);
+      const page = await collectMatchingPage(
+        (start) => queryPrefix(userId, "FEED#", start),
+        { limit: 20, cursor: decoded.cursor, accept: (item) => !noteExpired(item) },
       );
-      const now = new Date().toISOString();
-      const items = (out.Items || [])
-        .filter((item) => !item.expiresAt || item.expiresAt > now)
-        .map((item) => ({
-          id: item.id,
-          category: item.category,
-          target: item.target,
-          createdAt: item.createdAt,
-          read: Boolean(item.readAt),
-        }));
-      return response(200, { items, nextCursor: null });
+      const items = page.items.map(noteView);
+      if (!decoded.cursor) {
+        const legacy = await queryPrefix(userId, "NOTE#", null);
+        for (const item of legacy.items) {
+          if (item.feedSk || noteExpired(item) || items.some((note) => note.id === item.id)) continue;
+          items.push(noteView(item));
+        }
+      }
+      items.sort((left, right) => String(right.createdAt).localeCompare(String(left.createdAt)));
+      return response(200, { items: items.slice(0, 20), nextCursor: encodeCursor(page.nextKey) });
     }
 
     if (method === "GET" && path === "/me/notification-preferences") {
@@ -74,15 +111,14 @@ exports.handler = async (event) => {
 
     if (method === "PATCH" && path === "/me/notification-preferences") {
       const body = readBody(event);
-      if (typeof body.expectedRevision !== "number" || !body.preferences) {
-        return fail(422, "INVALID", "Preferências incompletas.", requestId);
-      }
+      const problem = validatePreferences(body);
+      if (problem) return fail(422, "INVALID", problem, requestId);
       const current = await db.send(new GetCommand({ TableName: table, Key: { pk: userId, sk: "PREFERENCES" } }));
       const revision = current.Item?.preferences?.revision ?? 0;
       if (body.expectedRevision !== revision) {
         return fail(409, "CONFLICT", "Preferência foi alterada.", requestId);
       }
-      const next = { ...body.preferences, revision: body.expectedRevision + 1 };
+      const next = cleanPreferences(body);
       const put = {
         TableName: table,
         Item: { pk: userId, sk: "PREFERENCES", preferences: next },
@@ -97,15 +133,28 @@ exports.handler = async (event) => {
     if (method === "PATCH" && mark) {
       const body = readBody(event);
       if (body.read !== true) return fail(422, "INVALID", "Leitura exige read: true.", requestId);
+      const now = new Date().toISOString();
+      const found = await db.send(new GetCommand({ TableName: table, Key: { pk: userId, sk: `NOTE#${mark[1]}` } }));
       await db.send(
         new UpdateCommand({
           TableName: table,
           Key: { pk: userId, sk: `NOTE#${mark[1]}` },
           UpdateExpression: "SET readAt = :now",
           ConditionExpression: "attribute_exists(pk)",
-          ExpressionAttributeValues: { ":now": new Date().toISOString() },
+          ExpressionAttributeValues: { ":now": now },
         })
       );
+      if (found.Item?.feedSk) {
+        await db.send(
+          new UpdateCommand({
+            TableName: table,
+            Key: { pk: userId, sk: found.Item.feedSk },
+            UpdateExpression: "SET readAt = :now",
+            ConditionExpression: "attribute_exists(pk)",
+            ExpressionAttributeValues: { ":now": now },
+          })
+        );
+      }
       return response(200, { id: mark[1], read: true });
     }
 
@@ -191,20 +240,7 @@ async function ensureEventNote(userId, id, category, target, createdAt) {
   if (preferences.channels?.game === false || preferences.categories?.[category] === false) return false;
   const now = createdAt ? new Date(createdAt) : new Date();
   try {
-    await db.send(new PutCommand({
-      TableName: table,
-      Item: {
-        pk: userId,
-        sk: `NOTE#${id}`,
-        id,
-        category,
-        target,
-        createdAt: now.toISOString(),
-        readAt: null,
-        expiresAt: new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000).toISOString(),
-      },
-      ConditionExpression: "attribute_not_exists(pk)",
-    }));
+    await putNote(userId, id, category, target, now);
     return true;
   } catch (err) {
     if (err.name === "ConditionalCheckFailedException") return true;
@@ -230,22 +266,7 @@ async function ensureNote(userId) {
   const id = `welcome-${userId}`;
   const now = new Date();
   try {
-    await db.send(
-      new PutCommand({
-        TableName: table,
-        Item: {
-          pk: userId,
-          sk: `NOTE#${id}`,
-          id,
-          category: "welcome",
-          target: "game",
-          createdAt: now.toISOString(),
-          readAt: null,
-          expiresAt: new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000).toISOString(),
-        },
-        ConditionExpression: "attribute_not_exists(pk)",
-      })
-    );
+    await putNote(userId, id, "welcome", "game", now);
     return true;
   } catch (err) {
     if (err.name === "ConditionalCheckFailedException") return true;
@@ -435,8 +456,62 @@ async function putDelivery(key, state, attempts, lastError) {
   );
 }
 
+async function queryPrefix(userId, prefix, start) {
+  const out = await db.send(new QueryCommand({
+    TableName: table,
+    KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
+    ExpressionAttributeValues: { ":pk": userId, ":prefix": prefix },
+    Limit: 20,
+    ScanIndexForward: false,
+    ExclusiveStartKey: start || undefined,
+  }));
+  return {
+    items: (out.Items || []).map((item) => ({ ...item, key: { pk: item.pk, sk: item.sk } })),
+    lastKey: out.LastEvaluatedKey || null,
+  };
+}
+
+async function putNote(userId, id, category, target, now) {
+  const createdAt = now.toISOString();
+  const expiresAt = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000).toISOString();
+  const ttl = Math.floor(now.getTime() / 1000) + 30 * 24 * 60 * 60;
+  const feedSk = `FEED#${createdAt}#${id}`;
+  await db.send(new PutCommand({
+    TableName: table,
+    Item: {
+      pk: userId,
+      sk: `NOTE#${id}`,
+      id,
+      category,
+      target,
+      createdAt,
+      readAt: null,
+      expiresAt,
+      ttl,
+      feedSk,
+    },
+    ConditionExpression: "attribute_not_exists(pk)",
+  }));
+  await db.send(new PutCommand({
+    TableName: table,
+    Item: {
+      pk: userId,
+      sk: feedSk,
+      id,
+      category,
+      target,
+      createdAt,
+      readAt: null,
+      expiresAt,
+      ttl,
+    },
+    ConditionExpression: "attribute_not_exists(pk)",
+  }));
+}
+
 exports.__test = {
   classifySesFailure,
+  validatePreferences,
   deliverEmail,
   consumeEvents,
   reserveSend,

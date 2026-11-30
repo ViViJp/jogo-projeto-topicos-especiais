@@ -3,10 +3,18 @@ import { SCREEN_HEIGHT, SCREEN_WIDTH } from "../config/GameConfig";
 import { InputManager } from "../systems/InputManager";
 import { CloudSession } from "../network/CloudSession";
 import { MatchHistoryItem, MatchService } from "../network/MatchService";
+import { appendHistory, historyVerdict } from "../network/match-labels";
 
 export class MatchHistoryScene extends Phaser.Scene {
   private input$!: InputManager;
   private status?: Phaser.GameObjects.Text;
+  private hint?: Phaser.GameObjects.Text;
+  private pages: MatchHistoryItem[][] = [];
+  private pageIndex = 0;
+  private seen: string[] = [];
+  private nextCursor: string | null = null;
+  private loading = false;
+  private loadGeneration = 0;
 
   constructor() {
     super("MatchHistoryScene");
@@ -17,50 +25,85 @@ export class MatchHistoryScene extends Phaser.Scene {
       this.scene.start("MenuScene");
       return;
     }
+    this.pages = [];
+    this.pageIndex = 0;
+    this.seen = [];
+    this.nextCursor = null;
+    this.loading = false;
+    const generation = ++this.loadGeneration;
     this.input$ = new InputManager(this);
     this.cameras.main.setBackgroundColor(0x05050a);
-    this.add.text(SCREEN_WIDTH / 2, 80, "HISTÓRICO MULTIPLAYER", {
+    this.add.text(SCREEN_WIDTH / 2, 70, "HISTÓRICO MULTIPLAYER", {
       fontFamily: "Courier New, monospace", fontSize: "38px", color: "#7CFCEA",
     }).setOrigin(0.5);
-    this.status = this.add.text(SCREEN_WIDTH / 2, 150, "Consultando partidas...", {
+    this.status = this.add.text(SCREEN_WIDTH / 2, 140, "Consultando partidas...", {
       fontFamily: "Courier New, monospace", fontSize: "18px", color: "#FFD37C",
       align: "center", wordWrap: { width: 1000 },
     }).setOrigin(0.5, 0);
-    this.add.text(SCREEN_WIDTH / 2, SCREEN_HEIGHT - 45, "ESC / B: voltar", {
+    this.hint = this.add.text(SCREEN_WIDTH / 2, SCREEN_HEIGHT - 40, "ESC / B: voltar", {
       fontFamily: "Courier New, monospace", fontSize: "16px", color: "#8892b0",
     }).setOrigin(0.5);
-    void this.loadHistory();
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      this.loadGeneration += 1;
+    });
+    void this.loadPage(generation, null);
   }
 
   update(): void {
     if (this.input$.isCancelJustDown()) this.scene.start("MenuScene");
+    else if (this.input$.isMenuUpJustDown() && this.pageIndex > 0) {
+      this.pageIndex -= 1;
+      this.render();
+    }     else if (this.input$.isConfirmJustDown() || this.input$.isMenuDownJustDown()) {
+      if (this.pageIndex < this.pages.length - 1) {
+        this.pageIndex += 1;
+        this.render();
+      } else if (this.nextCursor) {
+        void this.loadPage(this.loadGeneration, this.nextCursor);
+      }
+    }
     this.input$.postUpdate();
   }
 
-  private async loadHistory(): Promise<void> {
+  private async loadPage(generation: number, cursor: string | null): Promise<void> {
+    if (this.loading || (cursor === null && this.pages.length > 0)) return;
+    this.loading = true;
     const userId = CloudSession.current()?.profile.id;
-    const response = await MatchService.history();
-    if (!this.status) return;
+    const response = await MatchService.history(cursor);
+    this.loading = false;
+    if (generation !== this.loadGeneration || !this.status) return;
     if (response.status !== "ok" || !response.value || !userId) {
       this.status.setText("Não foi possível consultar o histórico.").setColor("#ff8a8a");
       return;
     }
-    const items = response.value.items;
-    if (!items.length) {
-      this.status.setText("Nenhuma corrida concluída nos últimos 30 dias.").setColor("#8892b0");
-      return;
+    const appended = appendHistory(this.seen, response.value.items);
+    this.seen = appended.ids;
+    this.nextCursor = response.value.nextCursor;
+    if (appended.items.length) {
+      this.pages.push(appended.items);
+      this.pageIndex = this.pages.length - 1;
+    } else {
+      this.nextCursor = null;
     }
-    this.status.setText(items.map((item) => this.formatItem(item, userId)).join("\n\n")).setColor("#e8ecff");
+    this.render();
+  }
+
+  private render(): void {
+    const page = this.pages[this.pageIndex] || [];
+    const userId = CloudSession.current()?.profile.id || "";
+    if (!page.length) {
+      this.status?.setText("Nenhuma corrida concluída nos últimos 30 dias.").setColor("#8892b0");
+    } else {
+      this.status?.setText(page.map((item) => this.formatItem(item, userId)).join("\n\n")).setColor("#e8ecff");
+    }
+    const position = this.pages.length ? `Página ${this.pageIndex + 1} de ${this.pages.length}` : "Histórico";
+    const next = this.nextCursor || this.pageIndex < this.pages.length - 1 ? "  •  ENTER: próxima" : "";
+    const previous = this.pageIndex > 0 ? "  •  ↑ anterior" : "";
+    this.hint?.setText(`${position}${previous}${next}  •  ESC / B: voltar`);
   }
 
   private formatItem(item: MatchHistoryItem, userId: string): string {
-    const winner = item.result?.winnerUserId;
-    const verdict = item.result?.reason === "inconclusive"
-      ? "SEM CLASSIFICAÇÃO"
-      : item.resultStatus === "disputed"
-        ? "CLASSIFICAÇÃO PENDENTE"
-        : winner === null ? "EMPATE" : winner === userId ? "VITÓRIA" : "DERROTA";
     const date = new Date(item.at).toLocaleString("pt-BR");
-    return `${date}  •  ${verdict}\nPartida ${item.matchId.slice(0, 12)}`;
+    return `${date}  •  ${historyVerdict(item, userId)}\nPartida ${item.matchId.slice(0, 12)}`;
   }
 }

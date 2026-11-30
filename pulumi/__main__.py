@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pulumi
 import pulumi_aws as aws
+from cors_origins import cors_origins
 
 stack = pulumi.get_stack()
 if stack not in ("dev", "prod"):
@@ -386,7 +387,7 @@ def http_api(api, functions, authorizer):
     return api, stage
 
 
-def frontend_cdn(certificate_arn=None, aliases=None, api_endpoint=None, signaling_endpoint=None):
+def frontend_cdn(certificate_arn=None, aliases=None):
     bucket = aws.s3.Bucket(
         "frontend",
         bucket=f"{prefix}-frontend",
@@ -401,21 +402,6 @@ def frontend_cdn(certificate_arn=None, aliases=None, api_endpoint=None, signalin
         restrict_public_buckets=True,
     )
     upload_frontend(bucket)
-    if api_endpoint is not None:
-        aws.s3.BucketObjectv2(
-            "frontend-cloud-config",
-            bucket=bucket.id,
-            key="cloud-config.json",
-            content=pulumi.Output.all(api_endpoint, signaling_endpoint).apply(
-                lambda endpoints: json.dumps({
-                    "api": endpoints[0],
-                    "signaling": endpoints[1] or "",
-                    "iceServers": [{"urls": "stun:stun.l.google.com:19302"}],
-                })
-            ),
-            content_type="application/json; charset=utf-8",
-            cache_control="no-cache",
-        )
     oac = aws.cloudfront.OriginAccessControl(
         "frontend-oac",
         name=f"{prefix}-frontend",
@@ -507,7 +493,7 @@ def frontend_cdn(certificate_arn=None, aliases=None, api_endpoint=None, signalin
         ),
     )
     pulumi.export("frontend", distribution.domain_name)
-    return distribution
+    return bucket, distribution
 
 
 def certificate(name, domain_name, alternative_names, provider=None):
@@ -551,11 +537,23 @@ def prod_names(api, stage, signaling_endpoint):
         [f"www.{domain}"],
         provider=use1,
     )
-    named = frontend_cdn(
+    named_bucket, named = frontend_cdn(
         certificate_arn=frontend_cert.certificate_arn,
         aliases=[domain, f"www.{domain}"],
-        api_endpoint=api.api_endpoint,
-        signaling_endpoint=signaling_endpoint,
+    )
+    aws.s3.BucketObjectv2(
+        "frontend-cloud-config",
+        bucket=named_bucket.id,
+        key="cloud-config.json",
+        content=pulumi.Output.all(api.api_endpoint, signaling_endpoint).apply(
+            lambda endpoints: json.dumps({
+                "api": endpoints[0],
+                "signaling": endpoints[1] or "",
+                "iceServers": [{"urls": "stun:stun.l.google.com:19302"}],
+            })
+        ),
+        content_type="application/json; charset=utf-8",
+        cache_control="no-cache",
     )
     for hostname in (domain, f"www.{domain}"):
         slug = "apex" if hostname == domain else "www"
@@ -726,13 +724,16 @@ def prod_mail():
         )
 
 
-def open_api():
+def open_api(temporary_origin=None):
+    origins = cors_origins(domain, None) if temporary_origin is None else temporary_origin.apply(
+        lambda origin: cors_origins(domain, origin)
+    )
     return aws.apigatewayv2.Api(
         "http",
         name=f"{prefix}-http",
         protocol_type="HTTP",
         cors_configuration=aws.apigatewayv2.ApiCorsConfigurationArgs(
-            allow_origins=["*"] if not is_prod else [f"https://{domain}", f"https://www.{domain}"],
+            allow_origins=origins,
             allow_methods=["GET", "POST", "PUT", "PATCH", "OPTIONS"],
             allow_headers=["authorization", "content-type"],
         ),
@@ -861,7 +862,7 @@ services = {
     "conta": table("accounts", with_ttl=True, with_stream=True),
     "campanha": table("campaigns", with_stream=True),
     "partidas": table("matches", with_ttl=True, with_stream=True),
-    "comunicacoes": table("communications"),
+    "comunicacoes": table("communications", with_ttl=True),
     "auditoria": table("audit"),
     "signaling": table("signaling", with_ttl=True),
 }
@@ -899,7 +900,12 @@ if is_prod and publish_domain:
 elif config.get("sesFromEmail"):
     aws.ses.EmailIdentity("ses-from", email=config.get("sesFromEmail"))
 
-api = open_api()
+frontend_bucket = None
+frontend = None
+if not (is_prod and publish_domain):
+    frontend_bucket, frontend = frontend_cdn()
+
+api = open_api(pulumi.Output.concat("https://", frontend.domain_name) if frontend is not None else None)
 pool, client, authorizer, google_enabled = players(api)
 functions = {}
 login_host = pulumi.Output.concat(
@@ -921,10 +927,21 @@ functions["comunicacoes"] = publish(
 functions["campanha"] = publish("campanha", services["campanha"])
 functions["partidas"] = publish("partidas", services["partidas"])
 signaling_endpoint = websocket_signaling(services["signaling"], functions["partidas"])
-frontend = frontend_cdn(
-    api_endpoint=api.api_endpoint,
-    signaling_endpoint=signaling_endpoint,
-) if not (is_prod and publish_domain) else None
+if frontend_bucket is not None:
+    aws.s3.BucketObjectv2(
+        "frontend-cloud-config",
+        bucket=frontend_bucket.id,
+        key="cloud-config.json",
+        content=pulumi.Output.all(api.api_endpoint, signaling_endpoint).apply(
+            lambda endpoints: json.dumps({
+                "api": endpoints[0],
+                "signaling": endpoints[1] or "",
+                "iceServers": [{"urls": "stun:stun.l.google.com:19302"}],
+            })
+        ),
+        content_type="application/json; charset=utf-8",
+        cache_control="no-cache",
+    )
 if frontend is not None:
     allowed_origins = pulumi.Output.concat(
         "https://",

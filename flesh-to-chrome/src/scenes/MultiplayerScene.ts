@@ -70,6 +70,7 @@ import {
 import { generatePlaceholderTextures } from "../utils/PlaceholderTextures";
 import { CloudSession } from "../network/CloudSession";
 import { MatchResultSync } from "../network/MatchResultSync";
+import { resultPanelCopy } from "../network/match-labels";
 import {
   MatchParticipantResult,
   MatchService,
@@ -146,6 +147,13 @@ export class MultiplayerScene extends Phaser.Scene {
   private checkpointsReached = 0;
   private quitConfirmUntil = 0;
   private rematchAllowedAt = Number.POSITIVE_INFINITY;
+  private rematchBusy = false;
+  private rematchInvite: string | null = null;
+  private rematchMatchId: string | null = null;
+  private incomingRematch: string | null = null;
+  private resultTitle?: Phaser.GameObjects.Text;
+  private resultBody?: Phaser.GameObjects.Text;
+  private resultDetails = "";
   private lastCountdownSecond = 0;
   private respawning = false;
   private returning = false;
@@ -283,6 +291,11 @@ export class MultiplayerScene extends Phaser.Scene {
     }
   }
 
+  init(data?: { rematchInvite?: string; rematchMatchId?: string }): void {
+    this.rematchInvite = data?.rematchInvite || null;
+    this.rematchMatchId = data?.rematchMatchId || null;
+  }
+
   create(): void {
     if (!CloudSession.current()) {
       this.scene.start("MenuScene");
@@ -311,6 +324,7 @@ export class MultiplayerScene extends Phaser.Scene {
     this.scale.on(Phaser.Scale.Events.RESIZE, this.handleViewportResize);
     this.input$ = new InputManager(this);
     this.resetSessionState();
+    if (this.rematchInvite) this.inviteCode = this.rematchInvite;
     this.createLobby();
     void this.prepareAuthenticatedMatch();
 
@@ -356,7 +370,7 @@ export class MultiplayerScene extends Phaser.Scene {
     }
 
     if (this.phase === "finished" && time >= this.rematchAllowedAt && this.input$.isConfirmJustDown()) {
-      this.backToMenu();
+      void this.offerRematch();
       return;
     }
 
@@ -426,6 +440,11 @@ export class MultiplayerScene extends Phaser.Scene {
     this.checkpointsReached = 0;
     this.quitConfirmUntil = 0;
     this.rematchAllowedAt = Number.POSITIVE_INFINITY;
+    this.rematchBusy = false;
+    this.incomingRematch = null;
+    this.resultTitle = undefined;
+    this.resultBody = undefined;
+    this.resultDetails = "";
     this.respawning = false;
     this.returning = false;
     this.snapshotSequence = 0;
@@ -557,14 +576,25 @@ export class MultiplayerScene extends Phaser.Scene {
       return;
     }
 
-    const requestedMatchId = matchFromUrl();
-    let result = requestedMatchId ? await MatchService.read(requestedMatchId) : undefined;
-    if (!result || result.status !== "ok") {
-      result = this.inviteCode
-        ? await MatchService.join(this.inviteCode, MatchService.operationId())
-        : await MatchService.create(MatchService.operationId());
+    const rematchMatchId = this.rematchMatchId;
+    const rematchInvite = this.rematchInvite;
+    this.rematchMatchId = null;
+    this.rematchInvite = null;
+    let result;
+    if (rematchMatchId) {
+      result = await MatchService.read(rematchMatchId);
+    } else if (rematchInvite) {
+      result = await MatchService.join(rematchInvite, MatchService.operationId());
+    } else {
+      const requestedMatchId = matchFromUrl();
+      result = requestedMatchId ? await MatchService.read(requestedMatchId) : undefined;
+      if (!result || result.status !== "ok") {
+        result = this.inviteCode
+          ? await MatchService.join(this.inviteCode, MatchService.operationId())
+          : await MatchService.create(MatchService.operationId());
+      }
     }
-    if (result.status !== "ok" || !result.value) {
+    if (!result || result.status !== "ok" || !result.value) {
       const message = result.status === "invalid"
         ? "Convite inválido, expirado ou já utilizado."
         : result.status === "conflict"
@@ -810,6 +840,11 @@ export class MultiplayerScene extends Phaser.Scene {
         if (!this.isRaceMessageCurrent(message.raceId)) return;
         this.remoteDnf = true;
         this.showResults();
+        break;
+      case "rematch-offer":
+        if (this.phase !== "finished" || !message.inviteCode) return;
+        this.incomingRematch = message.inviteCode;
+        this.flashRaceMessage("REVANCHE DISPONÍVEL — ENTER / A PARA ACEITAR");
         break;
     }
   }
@@ -1228,10 +1263,10 @@ export class MultiplayerScene extends Phaser.Scene {
     const localLine = this.formatResultLine("VOCÊ", this.localResult, this.localDnf);
     const remoteLine = this.formatResultLine("OPONENTE", this.remoteResult, this.remoteDnf);
     const verdict = this.disconnectAward ? "VITÓRIA — ABANDONO" : this.calculateVerdict();
-    const details = this.disconnectAward
+    this.resultDetails = this.disconnectAward
       ? "OPONENTE DESCONECTOU\nA vitória entra no histórico quando o servidor confirmar a ausência."
       : [header, localLine, remoteLine].join("\n");
-    this.showResultOverlay(verdict, details);
+    this.showResultOverlay("RESULTADO PROVISÓRIO", `${verdict}\n${this.resultDetails}`);
     void this.persistResult();
   }
 
@@ -1239,10 +1274,18 @@ export class MultiplayerScene extends Phaser.Scene {
     if (this.resultPersisted || !this.match?.guestUserId) return;
     const session = CloudSession.current();
     if (!session) return;
+    const watchedMatchId = this.match.id;
     MatchResultSync.watch(this.finishOperationId, (match) => {
-      if (this.returning) return;
+      if (this.returning || this.match?.id !== watchedMatchId) return;
+      if (!match) {
+        this.resultPersisted = true;
+        this.paintResult("RESULTADO REJEITADO", MatchResultSync.pendingNotice() || "O servidor recusou este resultado.");
+        return;
+      }
       this.match = match;
       this.resultPersisted = true;
+      const copy = resultPanelCopy(match, session.profile.id);
+      this.paintResult(copy.title, `${copy.detail}\n\n${this.resultDetails}`);
       if (match.resultStatus === "pending") {
         this.flashRaceMessage("RESULTADO ENVIADO — AGUARDANDO CONFIRMAÇÃO DO OPONENTE");
       } else if (match.resultStatus === "disputed") {
@@ -1339,7 +1382,7 @@ export class MultiplayerScene extends Phaser.Scene {
     const lines: Array<[number, string, string, string]> = [
       [centerY - 110, verdict, color, "48px"],
       [centerY + 10, details, "#e8ecff", "22px"],
-      [centerY + 135, "ENTER / A ou ESC / B: voltar ao menu", "#8892b0", "16px"],
+      [centerY + 135, "ENTER / A: revanche    ESC / B: voltar ao menu", "#8892b0", "16px"],
     ];
     const resultTexts = lines.map(([y, content, textColor, size]) => (
       this.add.text(centerX, y, content, textStyle(textColor, size))
@@ -1347,6 +1390,8 @@ export class MultiplayerScene extends Phaser.Scene {
         .setScrollFactor(0)
         .setDepth(2001)
     ));
+    this.resultTitle = resultTexts[0];
+    this.resultBody = resultTexts[1];
     this.registerViewportLayout(() => {
       const currentCenterY = this.scale.height / 2;
       resultPanel
@@ -1357,6 +1402,54 @@ export class MultiplayerScene extends Phaser.Scene {
         text.setPosition(this.scale.width / 2, currentCenterY + offsets[index]);
       });
     });
+  }
+
+  private paintResult(title: string, details: string): void {
+    const color = title.startsWith("VITÓRIA") ? "#7CFC9A" : title.startsWith("DERROTA") ? "#ff8a8a" : "#FFD37C";
+    this.resultTitle?.setText(title).setColor(color);
+    this.resultBody?.setText(details);
+  }
+
+  private async offerRematch(): Promise<void> {
+    if (this.rematchBusy || this.phase !== "finished" || !this.match) return;
+    const userId = CloudSession.current()?.profile.id;
+    if (userId && userId !== this.match.hostUserId) {
+      if (!this.incomingRematch) {
+        this.flashRaceMessage("AGUARDANDO O ANFITRIÃO ABRIR A REVANCHE");
+        return;
+      }
+      this.acceptRematch(this.incomingRematch);
+      return;
+    }
+    if (!this.mesh || !this.opponentPeerId) {
+      this.flashRaceMessage("REVANCHE INDISPONÍVEL — OPONENTE DESCONECTADO");
+      return;
+    }
+    this.rematchBusy = true;
+    if (!this.resultPersisted) this.persistResult();
+    const created = await MatchService.create(MatchService.operationId());
+    if (created.status !== "ok" || !created.value?.inviteCode || !created.value.id) {
+      this.rematchBusy = false;
+      this.flashRaceMessage("NÃO FOI POSSÍVEL ABRIR A REVANCHE");
+      return;
+    }
+    this.mesh.broadcast({
+      type: "rematch-offer",
+      protocolVersion: MULTIPLAYER_PROTOCOL_VERSION,
+      inviteCode: created.value.inviteCode,
+      matchId: created.value.id,
+      sentAt: Date.now(),
+    });
+    MatchResultSync.noteSceneClosed();
+    this.scene.restart({ rematchMatchId: created.value.id });
+  }
+
+  private acceptRematch(inviteCode: string): void {
+    if (this.phase !== "finished" || this.rematchBusy || !inviteCode) return;
+    this.rematchBusy = true;
+    if (!this.resultPersisted) this.persistResult();
+    MatchResultSync.noteSceneClosed();
+    this.scene.restart({ rematchInvite: inviteCode });
   }
 
   private sendSnapshot(): void {

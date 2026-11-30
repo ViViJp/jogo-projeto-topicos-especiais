@@ -10,6 +10,7 @@ export interface StoredResultJob {
   status: "pending" | "rejected";
   notice: string;
   rejectedReason: string | null;
+  nextRetryAt: number | null;
 }
 
 export interface PumpRequest {
@@ -40,7 +41,10 @@ export function markRejected(queue: StoredResultJob[], operationId: string, owne
 export function markConfirmed(queue: StoredResultJob[], operationId: string, ownerId: string): StoredResultJob[];
 export function pendingNotice(queue: StoredResultJob[]): string | null;
 export function statusNotice(queue: StoredResultJob[]): string | null;
-export function selectForSend(queue: StoredResultJob[], activeOwnerId: string | null): StoredResultJob | null;
+export function selectForSend(queue: StoredResultJob[], activeOwnerId: string | null, now?: number): StoredResultJob | null;
+export function stampRetry(queue: StoredResultJob[], operationId: string, ownerId: string, nextRetryAt: number): StoredResultJob[];
+export function earliestRetry(queue: StoredResultJob[], ownerId: string, now: number): number | null;
+export function pumpAllowed(online: boolean): boolean;
 export function retryDelay(failures: number, opponentStillPresent: boolean): number;
 export function attemptDisposition(response: string | AttemptResponse, kind?: StoredResultJob["kind"]): "confirmed" | "permanent" | "temporary";
 export function applyAttempt(queue: StoredResultJob[], job: StoredResultJob, response: AttemptResponse): { disposition: "confirmed" | "permanent" | "temporary"; queue: StoredResultJob[] };

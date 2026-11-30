@@ -17,6 +17,7 @@ function enqueueResult(queue, job) {
     status: job.status === "rejected" ? "rejected" : "pending",
     notice: job.status === "rejected" ? REJECTED_NOTICE : NOTICE,
     rejectedReason: job.rejectedReason || null,
+    nextRetryAt: Number.isFinite(job.nextRetryAt) ? job.nextRetryAt : null,
   });
 }
 
@@ -60,9 +61,32 @@ function statusNotice(queue) {
   return lines.join("\n") || null;
 }
 
-function selectForSend(queue, activeOwnerId) {
+function selectForSend(queue, activeOwnerId, now = Date.now()) {
   if (!activeOwnerId) return null;
-  return queue.find((job) => job.status === "pending" && job.ownerId === activeOwnerId) || null;
+  return queue.find((job) => (
+    job.status === "pending"
+    && job.ownerId === activeOwnerId
+    && !(Number.isFinite(job.nextRetryAt) && job.nextRetryAt > now)
+  )) || null;
+}
+
+function stampRetry(queue, operationId, ownerId, nextRetryAt) {
+  return queue.map((job) => (
+    job.ownerId === ownerId && job.operationId === operationId && job.status === "pending"
+      ? { ...job, nextRetryAt }
+      : job
+  ));
+}
+
+function earliestRetry(queue, ownerId, now) {
+  const waits = queue
+    .filter((job) => job.status === "pending" && job.ownerId === ownerId && Number.isFinite(job.nextRetryAt) && job.nextRetryAt > now)
+    .map((job) => job.nextRetryAt - now);
+  return waits.length ? Math.min(...waits) : null;
+}
+
+function pumpAllowed(online) {
+  return online !== false;
 }
 
 function retryDelay(failures, opponentStillPresent) {
@@ -185,8 +209,11 @@ function mergeStores(memory, stored) {
     for (const job of stored[owner] || []) byId.set(job.operationId, job);
     for (const job of memory[owner] || []) {
       const previous = byId.get(job.operationId);
-      if (!previous || job.status === "rejected" || (job.failures || 0) >= (previous.failures || 0)) {
+      if (!previous || job.status === "rejected" || (job.failures || 0) > (previous.failures || 0)) {
         byId.set(job.operationId, job);
+      } else if ((job.failures || 0) === (previous.failures || 0)) {
+        const nextRetryAt = Math.max(previous.nextRetryAt || 0, job.nextRetryAt || 0);
+        byId.set(job.operationId, nextRetryAt ? { ...job, nextRetryAt } : job);
       }
     }
     out[owner] = [...byId.values()];
@@ -208,8 +235,11 @@ module.exports = {
   migrateStore,
   pendingNotice,
   releaseOwnerListeners,
+  earliestRetry,
+  pumpAllowed,
   requestPump,
   retryDelay,
   selectForSend,
+  stampRetry,
   statusNotice,
 };

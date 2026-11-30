@@ -20,8 +20,9 @@ interface ServiceResult<T> {
 }
 
 export class NotificationService {
-  static list(): Promise<ServiceResult<{ items: GameNotification[]; nextCursor: string | null }>> {
-    return NotificationService.request("/me/notifications");
+  static list(cursor?: string | null): Promise<ServiceResult<{ items: GameNotification[]; nextCursor: string | null }>> {
+    const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
+    return NotificationService.request(`/me/notifications${query}`);
   }
 
   static preferences(): Promise<ServiceResult<NotificationPreferences>> {

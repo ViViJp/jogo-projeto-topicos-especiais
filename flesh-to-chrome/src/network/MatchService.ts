@@ -126,8 +126,9 @@ export class MatchService {
     return { status: "ok", value: result.value.ticket };
   }
 
-  static history(): Promise<MatchApiResult<{ items: MatchHistoryItem[]; nextCursor: string | null }>> {
-    return MatchService.request("/me/matches");
+  static history(cursor?: string | null): Promise<MatchApiResult<{ items: MatchHistoryItem[]; nextCursor: string | null }>> {
+    const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
+    return MatchService.request(`/me/matches${query}`);
   }
 
   private static async request<T>(path: string, init: RequestInit = {}): Promise<MatchApiResult<T>> {

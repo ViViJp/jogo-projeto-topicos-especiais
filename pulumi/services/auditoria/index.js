@@ -1,7 +1,8 @@
 const { DynamoDBClient } = require("@aws-sdk/client-dynamodb");
 const { DynamoDBDocumentClient, QueryCommand, TransactWriteCommand } = require("@aws-sdk/lib-dynamodb");
+const { collectMatchingPage, decodeCursor, encodeCursor } = require("../page");
 
-const db = DynamoDBDocumentClient.from(new DynamoDBClient({}));
+let db = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const table = process.env.TABLE_NAME;
 
 function response(statusCode, body) {
@@ -87,25 +88,43 @@ exports.handler = async (event) => {
     return fail(404, "NOT_FOUND", "Rota ausente.", requestId);
   }
 
+  const decoded = decodeCursor(event.queryStringParameters?.cursor);
+  if (decoded.invalid) return fail(422, "INVALID", "Cursor inválido.", requestId);
   const type = event.queryStringParameters?.type;
-  const out = await db.send(
-    new QueryCommand({
-      TableName: table,
-      KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
-      ExpressionAttributeValues: { ":pk": userId, ":prefix": "EVENT#" },
-      Limit: 20,
-      ScanIndexForward: false,
-    })
+  const page = await collectMatchingPage(
+    (start) => queryEvents(userId, start),
+    { limit: 20, cursor: decoded.cursor, accept: (item) => !type || item.type === type },
   );
-  const items = (out.Items || [])
-    .filter((item) => !type || item.type === type)
-    .map((item) => ({
+  return response(200, {
+    items: page.items.map((item) => ({
       id: item.id,
       type: item.type,
       resource: item.resource,
       result: item.result,
       at: item.at,
       correlation: item.correlation || null,
-    }));
-  return response(200, { items, nextCursor: null });
+    })),
+    nextCursor: encodeCursor(page.nextKey),
+  });
+};
+
+async function queryEvents(userId, start) {
+  const out = await db.send(new QueryCommand({
+    TableName: table,
+    KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
+    ExpressionAttributeValues: { ":pk": userId, ":prefix": "EVENT#" },
+    Limit: 20,
+    ScanIndexForward: false,
+    ExclusiveStartKey: start || undefined,
+  }));
+  return {
+    items: (out.Items || []).map((item) => ({ ...item, key: { pk: item.pk, sk: item.sk } })),
+    lastKey: out.LastEvaluatedKey || null,
+  };
+}
+
+exports.__test = {
+  setClients(next) {
+    db = next;
+  },
 };

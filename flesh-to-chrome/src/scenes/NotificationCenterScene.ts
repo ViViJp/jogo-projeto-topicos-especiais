@@ -13,6 +13,10 @@ export class NotificationCenterScene extends Phaser.Scene {
   private items: GameNotification[] = [];
   private preferences?: NotificationPreferences;
   private selected = 0;
+  private page = 0;
+  private nextCursor: string | null = null;
+  private loadingPage = false;
+  private readonly pageSize = 8;
   private ready = false;
   private lines: Phaser.GameObjects.Text[] = [];
   private status?: Phaser.GameObjects.Text;
@@ -63,8 +67,11 @@ export class NotificationCenterScene extends Phaser.Scene {
       this.selected = (this.selected + 1) % this.optionCount();
       this.render();
     } else if (this.ready && this.input$.isConfirmJustDown()) {
-      if (this.selected === this.items.length) void this.toggleEndingEmail();
-      else void this.markSelectedRead();
+      const option = this.options()[this.selected];
+      if (option?.kind === "email") void this.toggleEndingEmail();
+      else if (option?.kind === "more") void this.showMore();
+      else if (option?.kind === "previous") this.showPrevious();
+      else if (option?.kind === "note") void this.markSelectedRead(option.item);
     }
     this.input$.postUpdate();
   }
@@ -79,40 +86,99 @@ export class NotificationCenterScene extends Phaser.Scene {
       this.status?.setText("Não foi possível abrir a central.").setColor("#ff8a8a");
       return;
     }
-    this.items = notes.value.items.slice(0, 8);
+    this.absorb(notes.value.items);
+    this.nextCursor = notes.value.nextCursor;
     this.preferences = preferences.value;
     this.ready = true;
-    this.status?.setText("Notificações da conta atual").setColor("#8892b0");
+    this.status?.setText("Da mais recente para a mais antiga").setColor("#8892b0");
     this.render();
   }
 
+  private absorb(incoming: GameNotification[]): void {
+    const known = new Set(this.items.map((item) => item.id));
+    for (const item of incoming) {
+      if (known.has(item.id)) continue;
+      known.add(item.id);
+      this.items.push(item);
+    }
+    this.items.sort((left, right) => right.createdAt.localeCompare(left.createdAt));
+  }
+
+  private visibleItems(): GameNotification[] {
+    return this.items.slice(this.page * this.pageSize, (this.page + 1) * this.pageSize);
+  }
+
+  private options(): Array<{ kind: "note"; item: GameNotification } | { kind: "more" } | { kind: "previous" } | { kind: "email" }> {
+    const options: Array<{ kind: "note"; item: GameNotification } | { kind: "more" } | { kind: "previous" } | { kind: "email" }> = this.visibleItems()
+      .map((item) => ({ kind: "note", item }));
+    if (this.page > 0) options.push({ kind: "previous" });
+    if ((this.page + 1) * this.pageSize < this.items.length || this.nextCursor) options.push({ kind: "more" });
+    options.push({ kind: "email" });
+    return options;
+  }
+
   private optionCount(): number {
-    return this.items.length + 1;
+    return this.options().length;
   }
 
   private render(): void {
     this.lines.forEach((line) => line.destroy());
     this.lines = [];
-    this.items.forEach((item, index) => {
+    const enabled = Boolean(this.preferences?.categories.ending && this.preferences?.channels.email);
+    this.options().forEach((option, index) => {
       const marker = index === this.selected ? "▶" : " ";
-      const unread = item.read ? " " : "●";
-      const label = notificationLabel(item);
-      this.lines.push(this.add.text(150, 155 + index * 55, `${marker} ${unread} ${label}`, {
-        fontFamily: "Courier New, monospace", fontSize: "18px",
-        color: index === this.selected ? "#7CFCEA" : item.read ? "#77809d" : "#e8ecff",
+      const label = option.kind === "note"
+        ? `${option.item.read ? " " : "●"} ${notificationLabel(option.item)}`
+        : option.kind === "more"
+          ? "Mais notificações"
+          : option.kind === "previous"
+            ? "Página anterior"
+            : `E-mail ao concluir finais: ${enabled ? "LIGADO" : "DESLIGADO"}`;
+      const color = index === this.selected
+        ? "#7CFCEA"
+        : option.kind === "note" && option.item.read
+          ? "#77809d"
+          : option.kind === "note"
+            ? "#e8ecff"
+            : "#FFD37C";
+      this.lines.push(this.add.text(150, 155 + index * 48, `${marker} ${label}`, {
+        fontFamily: "Courier New, monospace", fontSize: "18px", color,
       }));
     });
-    const preferenceIndex = this.items.length;
-    const enabled = Boolean(this.preferences?.categories.ending && this.preferences?.channels.email);
-    this.lines.push(this.add.text(150, 170 + this.items.length * 55,
-      `${preferenceIndex === this.selected ? "▶" : " "} E-mail ao concluir finais: ${enabled ? "LIGADO" : "DESLIGADO"}`, {
-        fontFamily: "Courier New, monospace", fontSize: "18px",
-        color: preferenceIndex === this.selected ? "#7CFCEA" : "#FFD37C",
-      }));
   }
 
-  private async markSelectedRead(): Promise<void> {
-    const item = this.items[this.selected];
+  private showPrevious(): void {
+    if (this.page === 0) return;
+    this.page -= 1;
+    this.selected = 0;
+    this.render();
+  }
+
+  private async showMore(): Promise<void> {
+    if (this.loadingPage) return;
+    const nextPage = this.page + 1;
+    if (nextPage * this.pageSize < this.items.length) {
+      this.page = nextPage;
+      this.selected = 0;
+      this.render();
+      return;
+    }
+    if (!this.nextCursor) return;
+    this.loadingPage = true;
+    const notes = await NotificationService.list(this.nextCursor);
+    this.loadingPage = false;
+    if (!this.ready || notes.status !== "ok" || !notes.value) {
+      this.status?.setText("Não foi possível carregar a próxima página.").setColor("#ff8a8a");
+      return;
+    }
+    this.absorb(notes.value.items);
+    this.nextCursor = notes.value.nextCursor;
+    this.page = nextPage;
+    this.selected = 0;
+    this.render();
+  }
+
+  private async markSelectedRead(item: GameNotification): Promise<void> {
     if (!item || item.read) return;
     const result = await NotificationService.markRead(item.id);
     if (result.status === "ok") {
