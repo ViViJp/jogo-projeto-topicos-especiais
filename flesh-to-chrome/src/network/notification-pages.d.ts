@@ -15,11 +15,10 @@ export interface OpenNotificationCenter {
 export function openNotificationCenter(): OpenNotificationCenter;
 
 export function migrationStep(
-  attempts: number,
+  stalls: number,
   pending: boolean,
-  cursor: string | null,
-  previous: string | null,
-): { action: "ready" | "continue" | "paused"; attempts: number; cursor: string | null };
+  progress: boolean,
+): { action: "ready" | "continue" | "paused"; stalls: number };
 
 export function applyNotificationPage<T extends NotificationPageItem>(
   state: {
@@ -36,4 +35,4 @@ export function applyNotificationPage<T extends NotificationPageItem>(
     generation: number;
     currentGeneration: number;
   },
-): { items: T[]; page: number; cursor: string | null; hops: number; action: "ignore" | "follow" | "exhausted" | "show" };
+): { items: T[]; page: number; cursor: string | null; hops: number; action: "ignore" | "follow" | "paused" | "exhausted" | "show" };

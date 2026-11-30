@@ -25,6 +25,7 @@ export class NotificationService {
     nextCursor: string | null;
     migrationPending?: boolean;
     migrationCursor?: string | null;
+    migrationProgress?: boolean;
   }>> {
     const params = new URLSearchParams();
     if (cursor) params.set("cursor", cursor);

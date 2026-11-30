@@ -9,12 +9,26 @@ function sameOffer(flow, message) {
   return Boolean(message && message.matchId === flow.offer.matchId && message.inviteCode === flow.offer.inviteCode);
 }
 
+const VERIFY_ATTEMPTS = 3;
+
+function guestOnMatch(flow, match) {
+  return Boolean(
+    match
+    && match.id === flow.offer.matchId
+    && match.guestUserId
+    && (match.state === "lobby" || match.state === "running"),
+  );
+}
+
 function beginRematch(flow, created, now) {
   if (flow?.offer) {
-    if (flow.moving || flow.guestJoined || flow.declined) return { ...flow, action: "wait" };
+    if (flow.moving || flow.guestJoined || flow.declined || flow.decision) return { ...flow, action: "wait" };
     return {
       ...flow,
       timedOut: false,
+      unknown: false,
+      verifying: false,
+      verifyFailures: 0,
       disconnected: false,
       offer: { ...flow.offer, startedAt: now },
       seenAt: flow.seen ? now : flow.seenAt,
@@ -53,16 +67,42 @@ function onRematchAck(flow, message, now) {
 }
 
 function onRematchAccept(flow, message, now) {
-  if (!flow?.offer || flow.role !== "host" || flow.moving) return { ...(flow || {}), action: "ignore" };
+  if (!flow?.offer || flow.role !== "host" || flow.moving || flow.decision === "cancel") {
+    return { ...(flow || {}), action: "ignore" };
+  }
   if (!sameOffer(flow, message)) return { ...flow, action: "ignore" };
   return { ...flow, seen: true, seenAt: flow.seenAt || now, accepted: true, nextConfirmAt: now, action: "confirm" };
 }
 
 function onGuestPresent(flow, match, now) {
+  if (!flow?.offer || flow.role !== "host" || flow.moving || flow.decision === "cancel") {
+    return { ...(flow || {}), action: "ignore" };
+  }
+  if (!guestOnMatch(flow, match)) return { ...flow, nextConfirmAt: now + CONFIRM_MS, action: "wait" };
+  return { ...flow, seen: true, accepted: true, guestJoined: true, decision: "go", verifying: false, action: "go" };
+}
+
+/**
+ * Última consulta ao backend antes de desistir da revanche. Só cancela com
+ * leitura bem-sucedida que mostre a partida sem convidado; leitura indisponível
+ * nunca cancela uma sala cujo estado é desconhecido. A primeira decisão vence.
+ */
+function onVerifyResult(flow, result, now) {
   if (!flow?.offer || flow.role !== "host" || flow.moving) return { ...(flow || {}), action: "ignore" };
-  const joined = Boolean(match && match.id === flow.offer.matchId && match.guestUserId && match.state === "lobby");
-  if (!joined) return { ...flow, nextConfirmAt: now + CONFIRM_MS, action: "wait" };
-  return { ...flow, seen: true, accepted: true, guestJoined: true, action: "go" };
+  if (flow.decision === "go") return { ...flow, action: "go" };
+  if (flow.decision === "cancel") return { ...flow, action: "ignore" };
+  const match = result?.status === "ok" ? result.match || null : null;
+  if (match && match.id === flow.offer.matchId) {
+    if (guestOnMatch(flow, match)) {
+      return { ...flow, seen: true, accepted: true, guestJoined: true, decision: "go", verifying: false, action: "go" };
+    }
+    return { ...flow, decision: "cancel", verifying: false, timedOut: true, action: "timeout", matchId: flow.offer.matchId };
+  }
+  const failures = (flow.verifyFailures || 0) + 1;
+  if (failures >= VERIFY_ATTEMPTS) {
+    return { ...flow, verifying: false, verifyFailures: 0, timedOut: true, unknown: true, action: "unknown" };
+  }
+  return { ...flow, verifying: true, verifyFailures: failures, nextVerifyAt: now + CONFIRM_MS, action: "wait" };
 }
 
 function onRematchDecline(flow, message) {
@@ -114,6 +154,7 @@ function onRematchGo(flow, message) {
 
 function markRematchMoving(flow) {
   if (!flow?.offer || flow.moving) return { ...(flow || {}), action: "ignore" };
+  if (flow.decision === "cancel") return { ...flow, action: "wait" };
   if (flow.role === "host" && !flow.guestJoined) return { ...flow, action: "wait" };
   if (flow.role === "guest" && !flow.joined) return { ...flow, action: "wait" };
   return { ...flow, moving: true, action: "restart" };
@@ -126,10 +167,17 @@ function tickRematch(flow, now, connected) {
 }
 
 function tickHost(flow, now, connected) {
+  if (flow.decision === "cancel") return { ...flow, action: "wait" };
   if (flow.guestJoined) return { ...flow, action: connected ? "go" : "restart" };
+  if (flow.verifying) {
+    if (now >= (flow.nextVerifyAt || 0)) return { ...flow, action: "verify" };
+    return { ...flow, action: "wait" };
+  }
   if (!connected) {
-    if (flow.disconnected) return { ...flow, action: "wait" };
-    return { ...flow, disconnected: true, action: "disconnected" };
+    if (!flow.disconnected) return { ...flow, disconnected: true, nextConfirmAt: now + CONFIRM_MS, action: "disconnected" };
+    // Sem canal, o backend continua sendo o caminho para saber se o convidado entrou.
+    if (now >= (flow.nextConfirmAt || 0)) return { ...flow, nextConfirmAt: now + CONFIRM_MS, action: "confirm" };
+    return { ...flow, action: "wait" };
   }
   if (flow.disconnected) {
     return { ...flow, disconnected: false, nextSendAt: now, nextConfirmAt: now, action: "resend" };
@@ -137,7 +185,9 @@ function tickHost(flow, now, connected) {
   const deadline = flow.seen
     ? (flow.seenAt || flow.offer.startedAt) + ACCEPT_TIMEOUT_MS
     : flow.offer.startedAt + OFFER_TIMEOUT_MS;
-  if (now >= deadline) return { ...flow, timedOut: true, action: "timeout", matchId: flow.offer.matchId };
+  if (now >= deadline) {
+    return { ...flow, verifying: true, verifyFailures: 0, nextVerifyAt: now, action: "verify" };
+  }
   if (now >= (flow.nextConfirmAt || 0)) {
     const resend = !flow.seen && now >= (flow.nextSendAt || 0);
     return {
@@ -181,6 +231,7 @@ module.exports = {
   onRematchAccept,
   onRematchDecline,
   onRematchGo,
+  onVerifyResult,
   receiveRematchOffer,
   settleCreatedRematch,
   tickRematch,

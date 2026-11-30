@@ -70,7 +70,7 @@ import {
 import { generatePlaceholderTextures } from "../utils/PlaceholderTextures";
 import { CloudSession } from "../network/CloudSession";
 import { MatchResultSync } from "../network/MatchResultSync";
-import { rematchGate, resultPanelCopy } from "../network/match-labels";
+import { inviteForMatch, matchLocation, rematchGate, resultPanelCopy } from "../network/match-labels";
 import {
   RematchFlow,
   beginRematch,
@@ -82,6 +82,7 @@ import {
   onRematchAccept,
   onRematchDecline,
   onRematchGo,
+  onVerifyResult,
   receiveRematchOffer,
   settleCreatedRematch,
   tickRematch,
@@ -342,7 +343,11 @@ export class MultiplayerScene extends Phaser.Scene {
     this.scale.on(Phaser.Scale.Events.RESIZE, this.handleViewportResize);
     this.input$ = new InputManager(this);
     this.resetSessionState();
-    if (this.rematchInvite) this.inviteCode = this.rematchInvite;
+    if (this.rematchInvite || this.rematchMatchId) {
+      // Revanche: o convite e a partida da URL são da rodada anterior.
+      this.inviteCode = "";
+      removeRoomFromUrl();
+    }
     this.createLobby();
     void this.prepareAuthenticatedMatch();
 
@@ -602,6 +607,7 @@ export class MultiplayerScene extends Phaser.Scene {
 
     const rematchMatchId = this.rematchMatchId;
     const rematchInvite = this.rematchInvite;
+    const rematching = Boolean(rematchMatchId || rematchInvite);
     this.rematchMatchId = null;
     this.rematchInvite = null;
     let result;
@@ -640,7 +646,7 @@ export class MultiplayerScene extends Phaser.Scene {
       return;
     }
     this.roomId = this.match.id;
-    this.inviteCode = this.match.inviteCode || this.inviteCode;
+    this.inviteCode = inviteForMatch(this.match, { rematch: rematching, urlCode: this.inviteCode });
     setMatchInUrl(this.inviteCode, this.match.id);
     this.roomText?.setText(`SALA  ${this.inviteCode || this.match.id.slice(0, 12)}\nVOCÊ  ${this.localPeerId}`);
     await this.sendBackendHeartbeat(false);
@@ -1530,14 +1536,37 @@ export class MultiplayerScene extends Phaser.Scene {
     this.rematchFlow = step;
     if (step.action === "resend" || step.action === "send") this.sendRematchOffer();
     if (step.action === "confirm") void this.confirmGuestJoined();
+    if (step.action === "verify") void this.verifyRematchBeforeTimeout();
     if (step.action === "go" || step.action === "restart") this.finishRematchHandoff();
-    if (step.action === "timeout") {
-      this.releaseRematch("timeout");
-      this.flashRaceMessage("OPONENTE NÃO CONFIRMOU O CONVITE");
-    }
     if (step.action === "disconnected") {
       this.rematchBusy = false;
       this.flashRaceMessage("REVANCHE INDISPONÍVEL — OPONENTE DESCONECTADO");
+    }
+  }
+
+  /** Antes de cancelar por tempo, confere no backend se o convidado já entrou. */
+  private async verifyRematchBeforeTimeout(): Promise<void> {
+    const offer = this.rematchFlow?.offer;
+    if (!offer || this.rematchFlow?.role !== "host" || this.rematchFlow.moving || this.rematchPollInFlight) return;
+    const generation = this.rematchGeneration;
+    this.rematchPollInFlight = true;
+    const read = await MatchService.read(offer.matchId);
+    this.rematchPollInFlight = false;
+    if (!this.rematchStillHere(generation) || this.rematchFlow?.offer?.matchId !== offer.matchId) return;
+    const step = onVerifyResult(
+      this.rematchFlow,
+      { status: read.status, match: read.status === "ok" ? read.value ?? null : null },
+      Date.now(),
+    );
+    this.rematchFlow = step;
+    if (step.action === "go") {
+      this.finishRematchHandoff();
+    } else if (step.action === "timeout") {
+      this.releaseRematch("timeout");
+      this.flashRaceMessage("OPONENTE NÃO ENTROU NA REVANCHE");
+    } else if (step.action === "unknown") {
+      this.rematchBusy = false;
+      this.flashRaceMessage("NÃO FOI POSSÍVEL CONFIRMAR A REVANCHE — ENTER PARA TENTAR DE NOVO");
     }
   }
 
@@ -1829,6 +1858,10 @@ export class MultiplayerScene extends Phaser.Scene {
   }
 
   private async copyInviteLink(): Promise<void> {
+    if (!this.inviteCode) {
+      this.statusText?.setText("Esta sala não tem convite disponível para copiar.").setColor("#FFD37C");
+      return;
+    }
     if (isLoopbackHost(window.location.hostname)) {
       this.statusText?.setText("Abra o jogo pelo IP da rede local antes de copiar.").setColor("#FFD37C");
       return;
@@ -1943,8 +1976,10 @@ function matchFromUrl(): string {
 
 function setMatchInUrl(inviteCode: string, matchId: string): void {
   const url = new URL(window.location.href);
-  if (inviteCode) url.searchParams.set("room", inviteCode);
-  url.searchParams.set("match", matchId);
+  const target = matchLocation(inviteCode, matchId);
+  if (target.room) url.searchParams.set("room", target.room);
+  else url.searchParams.delete("room");
+  url.searchParams.set("match", target.match);
   window.history.replaceState(null, "", url);
 }
 

@@ -20,6 +20,8 @@ export class NotificationCenterScene extends Phaser.Scene {
   private migrationAttempts = 0;
   private loadingPage = false;
   private emptyHops = 0;
+  private migrating = false;
+  private searchPaused = false;
   private readonly pageSize = 8;
   private ready = false;
   private lines: Phaser.GameObjects.Text[] = [];
@@ -46,6 +48,8 @@ export class NotificationCenterScene extends Phaser.Scene {
     this.migrationAttempts = opened.migrationAttempts;
     this.loadingPage = opened.loadingPage;
     this.emptyHops = opened.emptyHops;
+    this.migrating = false;
+    this.searchPaused = false;
     this.lines = [];
     const generation = ++this.loadGeneration;
     this.input$ = new InputManager(this);
@@ -88,40 +92,57 @@ export class NotificationCenterScene extends Phaser.Scene {
   }
 
   private async loadCenter(generation: number): Promise<void> {
-    const [notes, preferences] = await Promise.all([
-      NotificationService.list(null, this.migrationCursor),
-      NotificationService.preferences(),
-    ]);
+    const preferences = await NotificationService.preferences();
     if (generation !== this.loadGeneration) return;
-    if (notes.status !== "ok" || preferences.status !== "ok" || !notes.value || !preferences.value) {
+    if (preferences.status !== "ok" || !preferences.value) {
       this.status?.setText("Não foi possível abrir a central.").setColor("#ff8a8a");
       return;
     }
-    if (notes.value.migrationPending) {
-      const step = migrationStep(
-        this.migrationAttempts,
-        true,
-        notes.value.migrationCursor || null,
-        this.migrationCursor,
-      );
-      if (step.action === "continue") {
-        this.migrationAttempts = step.attempts;
-        this.migrationCursor = step.cursor;
-        this.status?.setText("Organizando avisos antigos...").setColor("#FFD37C");
-        await this.loadCenter(generation);
+    this.preferences = preferences.value;
+    await this.loadNotes(generation);
+  }
+
+  /**
+   * A central abre assim que há avisos prontos; a migração dos registros antigos
+   * segue em segundo plano (o servidor guarda o progresso) sem prender a tela.
+   */
+  private async loadNotes(generation: number): Promise<void> {
+    for (;;) {
+      const notes = await NotificationService.list(null, this.migrationCursor);
+      if (generation !== this.loadGeneration) return;
+      if (notes.status !== "ok" || !notes.value) {
+        if (this.ready) {
+          this.status?.setText("Organização dos avisos antigos pausada. Reabra a central para continuar.").setColor("#FFD37C");
+          this.render();
+        } else {
+          this.status?.setText("Não foi possível abrir a central.").setColor("#ff8a8a");
+        }
         return;
       }
-      this.migrationCursor = step.cursor;
-      this.status?.setText("Ainda há avisos antigos sendo organizados. Abra de novo para continuar.").setColor("#FFD37C");
-      return;
+      this.absorb(notes.value.items);
+      if (!notes.value.migrationPending) {
+        this.migrating = false;
+        this.migrationCursor = null;
+        this.nextCursor = notes.value.nextCursor;
+        this.ready = true;
+        this.status?.setText("Da mais recente para a mais antiga").setColor("#8892b0");
+        this.render();
+        return;
+      }
+      const step = migrationStep(this.migrationAttempts, true, notes.value.migrationProgress !== false);
+      this.migrationAttempts = step.stalls;
+      this.migrating = true;
+      this.nextCursor = null;
+      this.migrationCursor = notes.value.migrationCursor || null;
+      this.ready = true;
+      if (step.action === "paused") {
+        this.status?.setText("Ainda há avisos antigos sendo organizados. Reabra a central para continuar.").setColor("#FFD37C");
+        this.render();
+        return;
+      }
+      this.status?.setText("Organizando avisos antigos...").setColor("#FFD37C");
+      this.render();
     }
-    this.migrationCursor = null;
-    this.absorb(notes.value.items);
-    this.nextCursor = notes.value.nextCursor;
-    this.preferences = preferences.value;
-    this.ready = true;
-    this.status?.setText("Da mais recente para a mais antiga").setColor("#8892b0");
-    this.render();
   }
 
   private absorb(incoming: GameNotification[]): void {
@@ -142,7 +163,9 @@ export class NotificationCenterScene extends Phaser.Scene {
     const options: Array<{ kind: "note"; item: GameNotification } | { kind: "more" } | { kind: "previous" } | { kind: "email" }> = this.visibleItems()
       .map((item) => ({ kind: "note", item }));
     if (this.page > 0) options.push({ kind: "previous" });
-    if ((this.page + 1) * this.pageSize < this.items.length || this.nextCursor) options.push({ kind: "more" });
+    if ((this.page + 1) * this.pageSize < this.items.length || (this.nextCursor && !this.migrating)) {
+      options.push({ kind: "more" });
+    }
     options.push({ kind: "email" });
     return options;
   }
@@ -163,7 +186,7 @@ export class NotificationCenterScene extends Phaser.Scene {
       const label = option.kind === "note"
         ? `${option.item.read ? " " : "●"} ${notificationLabel(option.item)}`
         : option.kind === "more"
-          ? "Mais notificações"
+          ? (this.searchPaused ? "Continuar procurando notificações" : "Mais notificações")
           : option.kind === "previous"
             ? "Página anterior"
             : `E-mail ao concluir finais: ${enabled ? "LIGADO" : "DESLIGADO"}`;
@@ -193,6 +216,7 @@ export class NotificationCenterScene extends Phaser.Scene {
     if (nextPage * this.pageSize < this.items.length) {
       this.page = nextPage;
       this.selected = 0;
+      this.searchPaused = false;
       this.render();
       return;
     }
@@ -231,10 +255,20 @@ export class NotificationCenterScene extends Phaser.Scene {
       void this.showMore();
       return;
     }
-    if (step.action === "exhausted") {
-      this.status?.setText("Não há mais notificações nesta página.").setColor("#8892b0");
+    this.searchPaused = step.action === "paused";
+    if (step.action === "paused") {
+      // Só as tentativas automáticas acabaram: ainda há onde procurar.
+      this.status
+        ?.setText("Nada novo nesta busca. Escolha \"Continuar procurando\" para consultar mais.")
+        .setColor("#FFD37C");
+      this.selected = Math.max(0, this.options().findIndex((option) => option.kind === "more"));
+    } else if (step.action === "exhausted") {
+      this.status?.setText("Não há mais notificações.").setColor("#8892b0");
+      this.selected = 0;
+    } else {
+      this.status?.setText("Da mais recente para a mais antiga").setColor("#8892b0");
+      this.selected = 0;
     }
-    this.selected = 0;
     this.render();
   }
 

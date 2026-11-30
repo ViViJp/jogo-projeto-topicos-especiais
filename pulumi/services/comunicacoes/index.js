@@ -89,22 +89,24 @@ exports.handler = async (event) => {
       const decoded = decodeCursor(event.queryStringParameters?.cursor, { pk: userId, prefix: "FEED#" });
       const migrationDecoded = decodeCursor(event.queryStringParameters?.migrationCursor, { pk: userId, prefix: "NOTE#" });
       if (decoded.invalid || migrationDecoded.invalid) return fail(422, "INVALID", "Cursor inválido.", requestId);
-      if (!decoded.cursor) {
-        const migration = await migrateLegacyNotes(userId, migrationDecoded.cursor);
-        if (migration.pending) {
-          return response(200, {
-            items: [],
-            nextCursor: null,
-            migrationPending: true,
-            migrationCursor: encodeCursor(migration.cursor),
-          });
-        }
-      }
+      let migration = { pending: false, cursor: null };
+      if (!decoded.cursor) migration = await migrateLegacyNotes(userId, migrationDecoded.cursor);
       const page = await collectMatchingPage(
         (start) => queryPrefix(userId, "FEED#", start),
         { limit: 20, cursor: decoded.cursor, accept: (item) => !noteExpired(item) },
       );
       const items = page.items.map(noteView);
+      if (migration.pending) {
+        // A central abre já com o que está pronto; sem nextCursor até a migração acabar,
+        // para a paginação nunca pular avisos que ainda não entraram na lista.
+        return response(200, {
+          items,
+          nextCursor: null,
+          migrationPending: true,
+          migrationCursor: encodeCursor(migration.cursor),
+          migrationProgress: migration.progress,
+        });
+      }
       return response(200, { items, nextCursor: encodeCursor(page.nextKey), migrationPending: false });
     }
 
@@ -140,7 +142,7 @@ exports.handler = async (event) => {
       const now = new Date().toISOString();
       const noteKey = { pk: userId, sk: `NOTE#${mark[1]}` };
       const found = await db.send(new GetCommand({ TableName: table, Key: noteKey, ConsistentRead: true }));
-      if (!found.Item) return fail(404, "NOT_FOUND", "Aviso inexistente.", requestId);
+      if (!found.Item || noteExpired(found.Item)) return fail(404, "NOT_FOUND", "Aviso inexistente.", requestId);
       let feedSk;
       try {
         feedSk = await repairExisting(found.Item);
@@ -484,6 +486,14 @@ async function queryPrefix(userId, prefix, start) {
   };
 }
 
+// v: 2 marca NOTE# criado pela transação NOTE#+FEED#; não precisa de migração.
+const NOTE_VERSION = 2;
+// Cada GET de migração fica bem abaixo do timeout de 10 s da função.
+const MIGRATION_REPAIRS = 10;
+const MIGRATION_PAGES = 3;
+const MIGRATION_TIME_MS = 3000;
+let clock = () => Date.now();
+
 function noteRecord(userId, id, category, target, now) {
   const createdAt = now.toISOString();
   const expiresAt = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000).toISOString();
@@ -501,6 +511,7 @@ function noteRecord(userId, id, category, target, now) {
       expiresAt,
       ttl,
       feedSk,
+      v: NOTE_VERSION,
     },
     feed: {
       pk: userId,
@@ -548,52 +559,69 @@ async function repairNote(userId, id, records) {
   await repairExisting(existing.Item, records.feed.sk);
 }
 
-async function repairExisting(note, preferredFeedSk) {
+async function repairExisting(note, preferredFeedSk, options = {}) {
   if (!note?.pk || !note?.sk || !note?.id) {
     const error = new Error("note missing");
     error.name = "NoteMissing";
     throw error;
   }
   const feedSk = note.feedSk || preferredFeedSk || `FEED#${note.createdAt}#${note.id}`;
-  const current = await db.send(new GetCommand({
+  let feedExists = false;
+  if (!options.feedMissing) {
+    const current = await db.send(new GetCommand({
+      TableName: table,
+      Key: { pk: note.pk, sk: feedSk },
+      ConsistentRead: true,
+    }));
+    feedExists = Boolean(current.Item);
+  }
+  const pointer = {
     TableName: table,
-    Key: { pk: note.pk, sk: feedSk },
-    ConsistentRead: true,
-  }));
-  if (!current.Item) {
+    Key: { pk: note.pk, sk: note.sk },
+    UpdateExpression: "SET feedSk = :feed, v = :v",
+    ConditionExpression: "attribute_exists(pk)",
+    ExpressionAttributeValues: { ":feed": feedSk, ":v": NOTE_VERSION },
+  };
+  const needsPointer = note.feedSk !== feedSk || note.v !== NOTE_VERSION;
+  if (!feedExists) {
     const ttl = Number.isInteger(note.ttl)
       ? note.ttl
       : Math.floor(Date.parse(note.expiresAt || "") / 1000) || Math.floor(Date.now() / 1000) + 30 * 24 * 60 * 60;
+    const feedPut = {
+      TableName: table,
+      Item: {
+        pk: note.pk,
+        sk: feedSk,
+        id: note.id,
+        category: note.category,
+        target: note.target,
+        createdAt: note.createdAt,
+        readAt: note.readAt || null,
+        expiresAt: note.expiresAt,
+        ttl,
+      },
+      ConditionExpression: "attribute_not_exists(pk)",
+    };
     try {
-      await db.send(new PutCommand({
-        TableName: table,
-        Item: {
-          pk: note.pk,
-          sk: feedSk,
-          id: note.id,
-          category: note.category,
-          target: note.target,
-          createdAt: note.createdAt,
-          readAt: note.readAt || null,
-          expiresAt: note.expiresAt,
-          ttl,
-        },
-        ConditionExpression: "attribute_not_exists(pk)",
-      }));
+      // Uma única operação grava o aviso de lista e o ponteiro do registro original.
+      if (needsPointer) await db.send(new TransactWriteCommand({ TransactItems: [{ Put: feedPut }, { Update: pointer }] }));
+      else await db.send(new PutCommand(feedPut));
     } catch (err) {
       if (!cancelled(err)) throw err;
+      const again = await db.send(new GetCommand({
+        TableName: table,
+        Key: { pk: note.pk, sk: feedSk },
+        ConsistentRead: true,
+      }));
+      // Sem o registro de lista, a falha é real e a migração é retomada depois.
+      if (!again.Item) throw err;
+      if (needsPointer) await db.send(new UpdateCommand(pointer));
     }
+  } else if (needsPointer) {
+    await db.send(new UpdateCommand(pointer));
   }
-  if (note.feedSk !== feedSk) {
-    await db.send(new UpdateCommand({
-      TableName: table,
-      Key: { pk: note.pk, sk: note.sk },
-      UpdateExpression: "SET feedSk = :feed",
-      ConditionExpression: "attribute_exists(pk)",
-      ExpressionAttributeValues: { ":feed": feedSk },
-    }));
-    note.feedSk = feedSk;
-  }
+  note.feedSk = feedSk;
+  note.v = NOTE_VERSION;
   return feedSk;
 }
 
@@ -610,15 +638,20 @@ async function migrateLegacyNotes(userId, start) {
     Key: { pk: userId, sk: "MIGRATION" },
     ConsistentRead: true,
   }));
-  if (state.Item?.done) return { pending: false, cursor: null };
-  const budget = 40;
-  let cursor = start || state.Item?.cursor || null;
+  if (state.Item?.done) return { pending: false, cursor: null, progress: false };
+  const startedAt = clock();
+  const origin = start || state.Item?.cursor || null;
+  let cursor = origin;
   let repaired = 0;
   let pages = 0;
-  while (pages < 4 && repaired < budget) {
+  const outOfBudget = () => repaired >= MIGRATION_REPAIRS
+    || (repaired > 0 && clock() - startedAt >= MIGRATION_TIME_MS);
+  while (pages < MIGRATION_PAGES && !outOfBudget()) {
     const page = await queryPrefix(userId, "NOTE#", cursor);
     pages += 1;
     for (const item of page.items) {
+      // Registros gravados pela transação já nascem completos; vencidos não entram na lista.
+      if (item.v === NOTE_VERSION || noteExpired(item)) continue;
       const feedSk = item.feedSk || `FEED#${item.createdAt}#${item.id}`;
       const feed = await db.send(new GetCommand({
         TableName: table,
@@ -626,21 +659,26 @@ async function migrateLegacyNotes(userId, start) {
         ConsistentRead: true,
       }));
       if (feed.Item && item.feedSk === feedSk) continue;
-      if (repaired >= budget) {
+      if (outOfBudget()) {
+        // O cursor volta ao início da página: o item pendente não pode ser pulado.
         await saveMigration(userId, cursor, false);
-        return { pending: true, cursor };
+        return { pending: true, cursor, progress: repaired > 0 || sameKey(cursor, origin) === false };
       }
-      await repairExisting(item, feedSk);
+      await repairExisting(item, feedSk, { feedMissing: !feed.Item });
       repaired += 1;
     }
     if (!page.lastKey) {
       await saveMigration(userId, null, true);
-      return { pending: false, cursor: null };
+      return { pending: false, cursor: null, progress: true };
     }
     cursor = page.lastKey;
   }
   await saveMigration(userId, cursor, false);
-  return { pending: Boolean(cursor), cursor };
+  return { pending: Boolean(cursor), cursor, progress: repaired > 0 || sameKey(cursor, origin) === false };
+}
+
+function sameKey(left, right) {
+  return (left?.sk || null) === (right?.sk || null);
 }
 
 exports.__test = {
@@ -650,6 +688,9 @@ exports.__test = {
   deliverEmail,
   consumeEvents,
   reserveSend,
+  setClock(nextClock) {
+    clock = nextClock || (() => Date.now());
+  },
   setClients(nextDb, nextSes) {
     db = nextDb;
     ses = nextSes;

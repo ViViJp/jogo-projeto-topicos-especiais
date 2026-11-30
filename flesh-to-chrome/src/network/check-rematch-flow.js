@@ -12,6 +12,7 @@ const {
   onRematchAccept,
   onRematchDecline,
   onRematchGo,
+  onVerifyResult,
   receiveRematchOffer,
   settleCreatedRematch,
   tickRematch,
@@ -36,9 +37,10 @@ const offline = tickRematch(waiting, 1_000 + 1_500, false);
 assert.equal(offline.action, "disconnected");
 assert.equal(tickRematch(offline, 1_000 + 1_600, false).action, "wait");
 const late = tickRematch(flow, 1_000 + TIMEOUT_MS, true);
-assert.equal(late.action, "timeout");
-assert.equal(late.matchId, "match-2");
-assert.equal(tickRematch(late, 1_000 + TIMEOUT_MS + 1, true).action, "wait");
+assert.equal(late.action, "verify", "o limite de tempo só pede a última consulta ao backend");
+assert.notEqual(late.decision, "cancel");
+assert.equal(tickRematch(late, 1_000 + TIMEOUT_MS + 1, true).action, "verify", "a consulta é repetida até haver resposta");
+assert.equal(late.verifying, true);
 
 const resent = beginRematch(late, null, 20_000);
 assert.equal(resent.action, "resend");
@@ -123,6 +125,71 @@ assert.equal(delayed.action, "abandon");
 const opened = settleCreatedRematch(null, created, true, 17_000);
 assert.equal(opened.action, "send");
 assert.equal(opened.offer.matchId, "match-2");
+
+// Aceite imediatamente antes do limite de 45 s, com rematch-accept perdido.
+const edge = onRematchAck(beginRematch(null, created, 40_000), offerMessage, 40_000);
+const justBefore = tickRematch(edge, 40_000 + ACCEPT_TIMEOUT_MS, true);
+assert.equal(justBefore.action, "verify", "no limite o anfitrião consulta o backend em vez de cancelar");
+const foundGuest = onVerifyResult(justBefore, { status: "ok", match: guestOnMatch }, 40_000 + ACCEPT_TIMEOUT_MS);
+assert.equal(foundGuest.action, "go", "o convidado que já entrou conclui a transição");
+assert.equal(foundGuest.decision, "go");
+assert.equal(markRematchMoving(foundGuest).action, "restart");
+assert.equal(tickRematch(foundGuest, 40_000 + ACCEPT_TIMEOUT_MS + 1, true).action, "go");
+// Uma decisão tomada não pode ser desfeita por uma operação concorrente.
+assert.equal(onVerifyResult(foundGuest, { status: "ok", match: { ...guestOnMatch, guestUserId: null } }, 99_000).action, "go");
+
+// Confirmação atrasada: o accept chega depois que a consulta já abriu o limite.
+const delayedAccept = onRematchAccept(justBefore, offerMessage, 40_000 + ACCEPT_TIMEOUT_MS + 5);
+assert.equal(delayedAccept.action, "confirm");
+assert.equal(onGuestPresent(delayedAccept, guestOnMatch, 40_000 + ACCEPT_TIMEOUT_MS + 10).action, "go");
+
+// Backend indisponível: não cancela uma sala de estado desconhecido.
+let unreachable = justBefore;
+const unreachableNow = 40_000 + ACCEPT_TIMEOUT_MS;
+for (let attempt = 1; attempt <= 2; attempt += 1) {
+  unreachable = onVerifyResult(unreachable, { status: "unavailable" }, unreachableNow + attempt * 1_000);
+  assert.equal(unreachable.action, "wait", "falha temporária volta a tentar");
+  assert.notEqual(unreachable.decision, "cancel");
+  assert.equal(tickRematch(unreachable, unreachableNow + attempt * 1_000, true).action, "wait");
+  assert.equal(tickRematch(unreachable, unreachableNow + attempt * 1_000 + 1_000, true).action, "verify");
+}
+const unknown = onVerifyResult(unreachable, { status: "unavailable" }, unreachableNow + 3_000);
+assert.equal(unknown.action, "unknown");
+assert.notEqual(unknown.decision, "cancel", "indisponibilidade nunca cancela");
+assert.equal(tickRematch(unknown, unreachableNow + 4_000, true).action, "wait");
+const retried = beginRematch(unknown, null, unreachableNow + 5_000);
+assert.equal(retried.offer.matchId, "match-2", "tentar de novo usa a mesma partida");
+assert.equal(onGuestPresent(unknown, guestOnMatch, unreachableNow + 6_000).action, "go", "o backend ainda recupera depois");
+
+// Sem convidado na leitura bem-sucedida, aí sim cancela, e um accept tardio é ignorado.
+const empty = onVerifyResult(justBefore, { status: "ok", match: { ...guestOnMatch, guestUserId: null } }, unreachableNow);
+assert.equal(empty.action, "timeout");
+assert.equal(empty.matchId, "match-2");
+assert.equal(empty.decision, "cancel");
+assert.equal(onRematchAccept(empty, offerMessage, unreachableNow + 1).action, "ignore");
+assert.equal(onGuestPresent(empty, guestOnMatch, unreachableNow + 1).action, "ignore");
+assert.equal(markRematchMoving(empty).action, "wait");
+assert.equal(tickRematch(empty, unreachableNow + 2, true).action, "wait");
+assert.equal(beginRematch(empty, null, unreachableNow + 3).action, "wait");
+const cancelledMatch = onVerifyResult(justBefore, { status: "ok", match: { ...guestOnMatch, guestUserId: null, state: "cancelled" } }, unreachableNow);
+assert.equal(cancelledMatch.action, "timeout");
+
+// Timeout do convite sem ACK também confere o backend (ACK e accept perdidos).
+const lostBoth = beginRematch(null, created, 60_000);
+const lostBothTick = tickRematch(lostBoth, 60_000 + TIMEOUT_MS, true);
+assert.equal(lostBothTick.action, "verify");
+assert.equal(onVerifyResult(lostBothTick, { status: "ok", match: guestOnMatch }, 60_000 + TIMEOUT_MS).action, "go");
+
+// Desconexão durante a transição: o backend continua sendo consultado.
+const dropped = onRematchAck(beginRematch(null, created, 70_000), offerMessage, 70_000);
+const firstDrop = tickRematch(dropped, 70_100, false);
+assert.equal(firstDrop.action, "disconnected");
+assert.equal(tickRematch(firstDrop, 70_500, false).action, "wait");
+const polled = tickRematch(firstDrop, 70_100 + 1_000, false);
+assert.equal(polled.action, "confirm", "sem canal, consulta o backend");
+const recovered = onGuestPresent(polled, guestOnMatch, 71_200);
+assert.equal(recovered.action, "go");
+assert.equal(tickRematch(recovered, 71_300, false).action, "restart", "sem canal o anfitrião continua pelo backend");
 
 const second = beginRematch(null, { id: "match-3", inviteCode: "ZZZZZ-99999", previousMatchId: "match-2" }, 30_000);
 assert.equal(second.offer.matchId, "match-3", "a partida seguinte tem outro identificador");

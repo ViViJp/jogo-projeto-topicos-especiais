@@ -9,10 +9,17 @@ function openNotificationCenter() {
   };
 }
 
-function migrationStep(attempts, pending, cursor, previous) {
-  if (!pending) return { action: "ready", attempts: 0, cursor: null };
-  if (!cursor || cursor === previous) return { action: "paused", attempts, cursor: cursor || previous || null };
-  return { action: "continue", attempts: attempts + 1, cursor };
+const MAX_STALLS = 3;
+
+/**
+ * A migração continua enquanto o servidor avança. O progresso fica salvo no
+ * servidor; só rodadas seguidas sem avanço pausam a busca em segundo plano.
+ */
+function migrationStep(stalls, pending, progress) {
+  if (!pending) return { action: "ready", stalls: 0 };
+  if (progress) return { action: "continue", stalls: 0 };
+  const next = stalls + 1;
+  return { action: next >= MAX_STALLS ? "paused" : "continue", stalls: next };
 }
 
 function applyNotificationPage(state, page) {
@@ -43,7 +50,12 @@ function applyNotificationPage(state, page) {
     const start = state.page * state.pageSize;
     const visible = items.slice(start, start + state.pageSize);
     const pageIndex = visible.length === 0 && state.page > 0 ? state.page - 1 : state.page;
-    return { items, page: pageIndex, cursor, hops: 0, action: "exhausted" };
+    // Com cursor novo, só as tentativas automáticas acabaram: o usuário pode continuar.
+    if (cursor && cursor !== state.cursor) {
+      return { items, page: pageIndex, cursor, hops: 0, action: "paused" };
+    }
+    // Sem cursor, ou cursor repetido, a paginação realmente acabou.
+    return { items, page: pageIndex, cursor: null, hops: 0, action: "exhausted" };
   }
   return {
     items,

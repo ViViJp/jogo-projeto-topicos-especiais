@@ -68,4 +68,20 @@ function appendHistory(seen, items) {
   return { ids: [...ids], items: next };
 }
 
-module.exports = { appendHistory, historyVerdict, rematchGate, resultPanelCopy };
+/**
+ * Código de convite que a tela pode mostrar. O backend só devolve inviteCode ao
+ * anfitrião enquanto a partida está no lobby; em revanche nunca se reaproveita
+ * o código da URL ou da partida anterior (já consumido).
+ */
+function inviteForMatch(match, context) {
+  const own = typeof match?.inviteCode === "string" ? match.inviteCode : "";
+  if (context?.rematch) return own;
+  return own || context?.urlCode || "";
+}
+
+/** Parâmetros da URL: `room` só existe quando há um código válido. */
+function matchLocation(inviteCode, matchId) {
+  return { room: inviteCode || null, match: matchId };
+}
+
+module.exports = { appendHistory, historyVerdict, inviteForMatch, matchLocation, rematchGate, resultPanelCopy };

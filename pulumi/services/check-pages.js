@@ -30,6 +30,9 @@ const communications = require("./comunicacoes");
 const auditoria = require("./auditoria");
 Module._load = originalLoad;
 
+let fakeNow = 0;
+communications.__test.setClock(() => fakeNow);
+
 function conditionalFailure() {
   const error = new Error("conditional");
   error.name = "ConditionalCheckFailedException";
@@ -42,6 +45,8 @@ class PageDb {
     this.failTransactions = 0;
     this.eventualMisses = 0;
     this.noteQueries = 0;
+    this.ops = 0;
+    this.latencyMs = 0;
   }
 
   key(value) {
@@ -54,6 +59,8 @@ class PageDb {
 
   async send(commandValue) {
     const input = commandValue.input;
+    this.ops += 1;
+    fakeNow += this.latencyMs;
     if (commandValue instanceof GetCommand) {
       if (this.eventualMisses > 0 && input.ConsistentRead !== true) {
         this.eventualMisses -= 1;
@@ -77,6 +84,7 @@ class PageDb {
       if (!current) conditionalFailure();
       if (input.ExpressionAttributeValues[":now"]) current.readAt = input.ExpressionAttributeValues[":now"];
       if (input.ExpressionAttributeValues[":feed"]) current.feedSk = input.ExpressionAttributeValues[":feed"];
+      if (input.ExpressionAttributeValues[":v"]) current.v = input.ExpressionAttributeValues[":v"];
       return {};
     }
     if (commandValue instanceof TransactWriteCommand) {
@@ -102,6 +110,8 @@ class PageDb {
       for (const update of updates) {
         const current = this.find(update.Key);
         if (update.ExpressionAttributeValues[":now"]) current.readAt = update.ExpressionAttributeValues[":now"];
+        if (update.ExpressionAttributeValues[":feed"]) current.feedSk = update.ExpressionAttributeValues[":feed"];
+        if (update.ExpressionAttributeValues[":v"]) current.v = update.ExpressionAttributeValues[":v"];
       }
       return {};
     }
@@ -316,7 +326,16 @@ function preferences(revision, changes = {}) {
   });
   const legacyDb = new PageDb(legacy);
   communications.__test.setClients(legacyDb, { send: async () => ({}) });
-  const legacyFirst = JSON.parse((await communications.handler(http("GET", "/me/notifications"))).body);
+  let legacyFirst = JSON.parse((await communications.handler(http("GET", "/me/notifications"))).body);
+  let legacyGuard = 0;
+  while (legacyFirst.migrationPending && legacyGuard < 10) {
+    assert.equal(legacyFirst.nextCursor, null, "sem paginar enquanto a migração está incompleta");
+    legacyFirst = JSON.parse((await communications.handler(http("GET", "/me/notifications", undefined, {
+      migrationCursor: legacyFirst.migrationCursor,
+    }))).body);
+    legacyGuard += 1;
+  }
+  assert.equal(legacyFirst.migrationPending, false);
   const legacySecond = JSON.parse((await communications.handler(http("GET", "/me/notifications", undefined, { cursor: legacyFirst.nextCursor }))).body);
   const legacyIds = [...legacyFirst.items, ...legacySecond.items].map((item) => item.id);
   assert.equal(legacyFirst.items[0].id, "legacy-new");
@@ -389,13 +408,15 @@ function preferences(revision, changes = {}) {
   communications.__test.setClients(manyDb, { send: async () => ({}) });
   const interrupted = JSON.parse((await communications.handler(http("GET", "/me/notifications"))).body);
   assert.equal(interrupted.migrationPending, true);
-  assert.equal(manyDb.items.filter((item) => item.sk.startsWith("FEED#")).length, 40);
+  assert.equal(manyDb.items.filter((item) => item.sk.startsWith("FEED#")).length, 10);
+  assert.equal(interrupted.items.length, 10, "a central abre com o que já foi migrado");
+  assert.equal(interrupted.nextCursor, null);
   const resumed = JSON.parse((await communications.handler(http("GET", "/me/notifications"))).body);
   assert.equal(resumed.migrationPending, true);
-  assert.ok(manyDb.items.filter((item) => item.sk.startsWith("FEED#")).length > 40);
+  assert.ok(manyDb.items.filter((item) => item.sk.startsWith("FEED#")).length > 10);
   let pending = resumed;
   let guard = 0;
-  while (pending.migrationPending && guard < 20) {
+  while (pending.migrationPending && guard < 60) {
     pending = JSON.parse((await communications.handler(http("GET", "/me/notifications", undefined, {
       migrationCursor: pending.migrationCursor,
     }))).body);
@@ -416,6 +437,102 @@ function preferences(revision, changes = {}) {
   assert.equal(new Set(listed).size, 330);
   assert.equal(listed[0], "old-0329");
   assert.equal(manyDb.noteQueries, queriesBefore, "migração concluída não varre os avisos de novo");
+
+  // Custo por requisição: 40 avisos antigos sem FEED# em um único GET.
+  const cost = [];
+  for (let index = 0; index < 40; index += 1) {
+    cost.push({
+      pk: "player-1",
+      sk: `NOTE#cost-${String(index).padStart(2, "0")}`,
+      id: `cost-${String(index).padStart(2, "0")}`,
+      category: "match",
+      target: "game",
+      createdAt: new Date(Date.UTC(2026, 5, 1) + index * 3_600_000).toISOString(),
+      readAt: null,
+      expiresAt: "2027-12-31T00:00:00.000Z",
+    });
+  }
+  const costDb = new PageDb(cost);
+  communications.__test.setClients(costDb, { send: async () => ({}) });
+  const costFirst = JSON.parse((await communications.handler(http("GET", "/me/notifications"))).body);
+  assert.equal(costFirst.migrationPending, true);
+  assert.ok(costDb.ops <= 40, `um GET usa poucas operações (${costDb.ops}); eram 164 para 40 registros`);
+
+  // Latência alta: cada requisição respeita o orçamento de tempo e o progresso é retomado.
+  const slow = [];
+  for (let index = 0; index < 330; index += 1) {
+    slow.push({
+      pk: "player-1",
+      sk: `NOTE#slow-${String(index).padStart(4, "0")}`,
+      id: `slow-${String(index).padStart(4, "0")}`,
+      category: "campaign",
+      target: "game",
+      createdAt: new Date(Date.UTC(2026, 6, 1) + index * 3_600_000).toISOString(),
+      readAt: null,
+      expiresAt: "2027-12-31T00:00:00.000Z",
+    });
+  }
+  const slowDb = new PageDb(slow);
+  slowDb.latencyMs = 300;
+  communications.__test.setClients(slowDb, { send: async () => ({}) });
+  let slowPage = null;
+  let slowCursor;
+  let requests = 0;
+  let worstMs = 0;
+  let worstOps = 0;
+  let failedOnce = false;
+  while (requests < 600) {
+    if (!failedOnce && slowDb.items.filter((item) => item.sk.startsWith("FEED#")).length >= 120) {
+      slowDb.failTransactions = 1;
+      failedOnce = true;
+    }
+    const startedAt = fakeNow;
+    const opsBefore = slowDb.ops;
+    const res = await communications.handler(http("GET", "/me/notifications", undefined, slowCursor ? { migrationCursor: slowCursor } : undefined));
+    worstMs = Math.max(worstMs, fakeNow - startedAt);
+    worstOps = Math.max(worstOps, slowDb.ops - opsBefore);
+    requests += 1;
+    if (res.statusCode === 503) continue;
+    slowPage = JSON.parse(res.body);
+    if (!slowPage.migrationPending) break;
+    slowCursor = slowPage.migrationCursor;
+  }
+  assert.equal(failedOnce, true, "uma transação falhou no meio da migração");
+  assert.equal(slowPage.migrationPending, false);
+  assert.ok(worstMs <= 9_000, `cada requisição fica abaixo do timeout de 10 s (${worstMs} ms)`);
+  assert.ok(worstOps < 60, `operações por requisição limitadas (${worstOps})`);
+  assert.equal(slowDb.items.filter((item) => item.sk.startsWith("FEED#")).length, 330, "nada duplicado nem perdido");
+  slowDb.latencyMs = 0;
+  const slowIds = [];
+  let slowNext = null;
+  do {
+    const page = JSON.parse((await communications.handler(http("GET", "/me/notifications", undefined, slowNext ? { cursor: slowNext } : undefined))).body);
+    slowIds.push(...page.items.map((item) => item.id));
+    slowNext = page.nextCursor;
+  } while (slowNext);
+  assert.equal(new Set(slowIds).size, 330);
+  assert.equal(slowIds[0], "slow-0329");
+
+  // Registro criado pela transação (v: 2) não gera consulta extra na migração.
+  const modern = new PageDb([]);
+  communications.__test.setClients(modern, { send: async () => ({}) });
+  for (let index = 0; index < 15; index += 1) {
+    await communications.__test.putNote("player-1", `modern-${index}`, "campaign", "game", new Date(Date.UTC(2026, 10, 1, index)));
+  }
+  modern.ops = 0;
+  const modernPage = JSON.parse((await communications.handler(http("GET", "/me/notifications"))).body);
+  assert.equal(modernPage.migrationPending, false);
+  assert.equal(modernPage.items.length, 15);
+  assert.ok(modern.ops <= 6, `migração de registros v2 só consulta (${modern.ops})`);
+
+  // Aviso vencido não é lido nem marcado.
+  const expiredNote = new PageDb([{
+    pk: "player-1", sk: "NOTE#old", id: "old", category: "match", target: "game",
+    createdAt: "2026-01-01T00:00:00.000Z", readAt: null, expiresAt: "2026-02-01T00:00:00.000Z", v: 2,
+  }]);
+  communications.__test.setClients(expiredNote, { send: async () => ({}) });
+  const markExpired = await communications.handler(http("PATCH", "/me/notifications/old", { read: true }));
+  assert.equal(markExpired.statusCode, 404);
 
   console.log("pages ok");
 })().catch((error) => {

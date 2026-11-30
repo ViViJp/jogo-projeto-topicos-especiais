@@ -1,5 +1,5 @@
 const assert = require("assert");
-const { appendHistory, historyVerdict, rematchGate, resultPanelCopy } = require("./match-labels");
+const { appendHistory, historyVerdict, inviteForMatch, matchLocation, rematchGate, resultPanelCopy } = require("./match-labels");
 
 const user = "player-1";
 assert.equal(resultPanelCopy(null, user).title, "RESULTADO PROVISÓRIO");
@@ -30,5 +30,23 @@ const second = [{ matchId: "match-19" }, { matchId: "match-20" }, { matchId: "ma
 const page = appendHistory(first.map((item) => item.matchId), second);
 assert.deepEqual(page.items.map((item) => item.matchId), ["match-20", "match-21"]);
 assert.equal(page.ids.length, 22);
+
+// Duas partidas consecutivas com o convidado: o código antigo da URL nunca é reaproveitado.
+const oldCode = "ABCDE-23456";
+const guestRound2 = { id: "match-2", state: "lobby", guestUserId: user };
+const guestRound3 = { id: "match-3", state: "lobby", guestUserId: user };
+const viewTwo = inviteForMatch(guestRound2, { rematch: true, urlCode: oldCode });
+assert.equal(viewTwo, "", "o convidado não recebe inviteCode e não herda o da URL");
+assert.deepEqual(matchLocation(viewTwo, guestRound2.id), { room: null, match: "match-2" });
+const viewThree = inviteForMatch(guestRound3, { rematch: true, urlCode: oldCode });
+assert.equal(viewThree, "");
+assert.equal(matchLocation(viewThree, guestRound3.id).room, null);
+// O anfitrião da revanche vê o código novo, nunca o antigo.
+const hostRound2 = { id: "match-2", state: "lobby", inviteCode: "ZZZZZ-99999" };
+assert.equal(inviteForMatch(hostRound2, { rematch: true, urlCode: oldCode }), "ZZZZZ-99999");
+assert.equal(matchLocation("ZZZZZ-99999", "match-2").room, "ZZZZZ-99999");
+// Abertura normal por link continua usando o código da URL.
+assert.equal(inviteForMatch({ id: "match-1", state: "lobby" }, { rematch: false, urlCode: oldCode }), oldCode);
+assert.equal(inviteForMatch({ id: "match-1", inviteCode: "NOVO-23456" }, { rematch: false, urlCode: oldCode }), "NOVO-23456");
 
 console.log("match labels ok");
