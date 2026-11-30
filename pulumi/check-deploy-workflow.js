@@ -26,6 +26,40 @@ function runPreview(fakeBody) {
   return { ...result, out };
 }
 
+const verifyScript = path.join(__dirname, "verify-plan.sh");
+
+function planWith(inputs, extra = {}) {
+  return JSON.stringify({
+    steps: [
+      { op: "same", urn: "urn:same", newState: { inputs: { x: 1 } } },
+      {
+        op: "update",
+        urn: "urn:lambda",
+        oldState: { inputs: { timeout: 10, name: "fn" } },
+        newState: { inputs: { name: "fn", ...inputs } },
+        diffReasons: ["timeout"],
+        detailedDiff: { timeout: { kind: "update", inputDiff: true } },
+        ...extra,
+      },
+    ],
+  });
+}
+
+function digestOf(plan) {
+  const run = runPreview(`cat <<'JSON'\n${plan}\nJSON`);
+  assert.equal(run.status, 0, run.stderr);
+  return { digest: fs.readFileSync(path.join(run.out, "digest.txt"), "utf8").trim(), run };
+}
+
+function runVerify(reviewed, plan) {
+  const bin = fakePulumi(`cat <<'JSON'\n${plan}\nJSON`);
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), "verify-out-"));
+  return spawnSync("bash", [verifyScript, reviewed, out], {
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+    encoding: "utf8",
+  });
+}
+
 const steps = '{"steps":[{"op":"same","urn":"urn:a"},{"op":"update","urn":"urn:b"},{"op":"create","urn":"urn:c"}]}';
 
 // 1. Pulumi falha depois de escrever saída parcial: o script precisa falhar.
@@ -56,6 +90,73 @@ assert.equal(fs.readFileSync(path.join(again.out, "digest.txt"), "utf8").trim(),
 const drift = runPreview(`echo '{"steps":[{"op":"create","urn":"urn:c"},{"op":"delete","urn":"urn:b"}]}'`);
 assert.notEqual(fs.readFileSync(path.join(drift.out, "digest.txt"), "utf8").trim(), digest, "plano diferente muda o digest");
 
+// 4b. Mesmo recurso, mesma operação, valores diferentes: digests diferentes.
+const t15 = digestOf(planWith({ timeout: 15 })).digest;
+const t60 = digestOf(planWith({ timeout: 60 })).digest;
+assert.notEqual(t15, t60, "timeout 15 e 60 na mesma Lambda não podem ter o mesmo digest");
+
+// Propriedade diferente, mesmo urn e op.
+const memory = digestOf(
+  JSON.stringify({
+    steps: [{
+      op: "update",
+      urn: "urn:lambda",
+      oldState: { inputs: { timeout: 10, name: "fn" } },
+      newState: { inputs: { name: "fn", memorySize: 256 } },
+      diffReasons: ["memorySize"],
+      detailedDiff: { memorySize: { kind: "update", inputDiff: true } },
+    }],
+  }),
+).digest;
+assert.notEqual(memory, t15, "propriedade diferente muda o digest");
+
+// diffReasons e detailedDiff entram no digest mesmo com os mesmos valores novos.
+assert.notEqual(digestOf(planWith({ timeout: 15 }, { diffReasons: ["memorySize"] })).digest, t15);
+assert.notEqual(
+  digestOf(planWith({ timeout: 15 }, { detailedDiff: { memorySize: { kind: "update" } } })).digest,
+  t15,
+);
+// Estado antigo diferente (a stack mudou) também muda o digest.
+assert.notEqual(
+  digestOf(planWith({ timeout: 15 }, { oldState: { inputs: { timeout: 30, name: "fn" } } })).digest,
+  t15,
+);
+
+// Representação determinística: ordem das chaves e dos passos não muda o digest.
+const reordered = JSON.stringify({
+  steps: [
+    {
+      detailedDiff: { timeout: { inputDiff: true, kind: "update" } },
+      diffReasons: ["timeout"],
+      newState: { inputs: { timeout: 15, name: "fn" } },
+      oldState: { inputs: { name: "fn", timeout: 10 } },
+      urn: "urn:lambda",
+      op: "update",
+    },
+  ],
+});
+assert.equal(digestOf(reordered).digest, t15, "ordem das chaves e passos same não mudam o digest");
+
+// Segredos: nenhum valor de propriedade aparece na saída nem nos arquivos gravados.
+const secret = "SEGREDO-NAO-VAZAR-123";
+const leaky = digestOf(planWith({ timeout: 15, token: secret, password: { secret: secret } }));
+const files = fs.readdirSync(leaky.run.out);
+assert.deepEqual(files.sort(), ["digest.txt", "steps.txt"], "só steps.txt e digest.txt ficam no diretório");
+for (const name of files) {
+  assert.ok(!fs.readFileSync(path.join(leaky.run.out, name), "utf8").includes(secret), `${name} vazou valor`);
+}
+assert.ok(!leaky.run.stdout.includes(secret) && !leaky.run.stderr.includes(secret), "a saída vazou valor");
+assert.match(fs.readFileSync(path.join(leaky.run.out, "steps.txt"), "utf8"), /update urn:lambda \[timeout\]/);
+
+// 4c. A conferência da prod: plano igual passa, plano com outro valor bloqueia o apply.
+const same = runVerify(t15, planWith({ timeout: 15 }));
+assert.equal(same.status, 0, same.stdout + same.stderr);
+const changed = runVerify(t15, planWith({ timeout: 60 }));
+assert.equal(changed.status, 1, "plano com valor diferente do revisado tem de bloquear");
+assert.match(changed.stdout, /O plano mudou/);
+assert.equal(runVerify("", planWith({ timeout: 15 })).status, 1, "digest revisado vazio bloqueia");
+assert.notEqual(runVerify(t15, "not json").status, 0, "preview quebrado bloqueia");
+
 // 5. Estrutura do workflow.
 assert.match(workflow, /defaults:\s*\n\s*run:\s*\n\s*shell: bash/, "todo passo run usa bash com pipefail");
 assert.doesNotMatch(workflow, /\|\s*tee\b/, "nenhum pipe que esconda o código de saída do Pulumi");
@@ -67,7 +168,8 @@ const applyJob = workflow.slice(workflow.indexOf("\n  apply:"));
 assert.match(applyJob, /needs: preview/, "apply depende do preview");
 assert.match(applyJob, /needs\.preview\.result == 'success'/, "apply só roda com preview bem-sucedido");
 assert.match(applyJob, /STACK == 'prod'[\s\S]*digest/, "prod confere o plano revisado antes de aplicar");
-assert.ok(applyJob.indexOf("preview.sh") < applyJob.indexOf("pulumi up --yes"), "a conferência vem antes do pulumi up");
+assert.ok(applyJob.indexOf("verify-plan.sh") > 0, "o apply chama verify-plan.sh");
+assert.ok(applyJob.indexOf("verify-plan.sh") < applyJob.indexOf("pulumi up --yes"), "a conferência vem antes do pulumi up");
 
 // 6. A dev automática não alcança a prod.
 assert.match(workflow, /STACK: \$\{\{ github\.event_name == 'workflow_run' && 'dev' \|\| inputs\.stack \}\}/, "no caminho automático a stack é fixa em dev");

@@ -6,23 +6,56 @@
 # o que derruba o job de preview e impede o job de apply.
 #
 # Grava no diretório:
-#   preview.json  saída completa do `pulumi preview --json`
-#   steps.txt     operações que mudam algo, ordenadas ("create urn"), sem as "same"
-#   digest.txt    SHA-256 de steps.txt, usado para conferir que o plano aplicado é o revisado
+#   steps.txt   o que muda: "op urn" e os caminhos das propriedades alteradas, sem valores
+#   digest.txt  SHA-256 do plano canônico
+#
+# O digest cobre, por recurso que muda: op, urn, os valores de entrada antigos e novos
+# (oldState.inputs e newState.inputs), diffReasons, replaceReasons e detailedDiff.
+# Chaves em ordem alfabética e passos ordenados, então a mesma mudança dá sempre o mesmo hash.
+#
+# O JSON completo fica só num arquivo temporário apagado ao sair. Nenhum valor de propriedade vai
+# para a saída, para o resumo ou para o diretório de saída. Sem --show-secrets, o Pulumi já
+# troca os valores secretos por "[secret]" no JSON do preview.
 set -euo pipefail
 
 dir="${1:?informe o diretório de saída}"
 mkdir -p "$dir"
 
-pulumi preview --json --non-interactive > "$dir/preview.json"
+raw="$(mktemp)"
+trap 'rm -f "$raw"' EXIT
 
-jq -e '.steps | type == "array"' "$dir/preview.json" > /dev/null
-jq -r '[.steps[] | select(.op != "same") | "\(.op) \(.urn)"] | sort | .[]' "$dir/preview.json" > "$dir/steps.txt"
+pulumi preview --json --non-interactive > "$raw"
+
+jq -e '.steps | type == "array"' "$raw" > /dev/null
+
+# Só nomes de propriedade, nunca valores.
+jq -r '
+  [.steps[] | select(.op != "same")
+    | "\(.op) \(.urn)" + (
+        ((.detailedDiff // {}) | keys | sort) as $paths
+        | if ($paths | length) > 0 then " [" + ($paths | join(", ")) + "]" else "" end
+      )
+  ] | sort | .[]' "$raw" > "$dir/steps.txt"
+
+canonical() {
+  jq -S -c '
+    [.steps[] | select(.op != "same")
+      | {
+          op,
+          urn,
+          oldInputs: (.oldState.inputs // null),
+          newInputs: (.newState.inputs // null),
+          diffReasons: ((.diffReasons // []) | sort),
+          replaceReasons: ((.replaceReasons // []) | sort),
+          detailedDiff: (.detailedDiff // {})
+        }
+    ] | sort_by([.urn, .op])' "$raw"
+}
 
 if command -v sha256sum > /dev/null; then
-  sha256sum "$dir/steps.txt" | cut -d' ' -f1 > "$dir/digest.txt"
+  canonical | sha256sum | cut -d' ' -f1 > "$dir/digest.txt"
 else
-  shasum -a 256 "$dir/steps.txt" | cut -d' ' -f1 > "$dir/digest.txt"
+  canonical | shasum -a 256 | cut -d' ' -f1 > "$dir/digest.txt"
 fi
 
 echo "Mudanças previstas: $(wc -l < "$dir/steps.txt" | tr -d ' ')"

@@ -226,14 +226,7 @@ jobs:
         run: |
           set -euo pipefail
           source venv/bin/activate
-          bash ./preview.sh "$RUNNER_TEMP/apply-check"
-          current="$(cat "$RUNNER_TEMP/apply-check/digest.txt")"
-          if [ -z "$REVIEWED_DIGEST" ] || [ "$current" != "$REVIEWED_DIGEST" ]; then
-            echo "O plano mudou desde o preview revisado. Rode o preview de novo."
-            echo "revisado: $REVIEWED_DIGEST"
-            echo "atual:    $current"
-            exit 1
-          fi
+          bash ./verify-plan.sh "$REVIEWED_DIGEST" "$RUNNER_TEMP/apply-check"
 
       - name: Publicar
         working-directory: pulumi
