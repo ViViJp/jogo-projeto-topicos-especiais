@@ -193,4 +193,16 @@ assert.match(
   "players-domain troca com delete_before_replace",
 );
 
+// 8. A zona pública já existe e está delegada: a prod adota a existente e não cria outra.
+assert.match(program, /config\.get\("hostedZoneId"\)/, "a zona vem de hostedZoneId");
+assert.match(
+  program,
+  /aws\.route53\.Zone\(\s*"flesh-to-chrome-zone"[\s\S]*?import_=existing_zone_id or None[\s\S]*?protect=True/,
+  "a zona é importada quando hostedZoneId existe e fica protegida contra exclusão",
+);
+const prodConfig = fs.readFileSync(path.join(__dirname, "Pulumi.prod.yaml"), "utf8");
+assert.match(prodConfig, /flesh-to-chrome:hostedZoneId: Z[0-9A-Z]+/, "a prod aponta para a zona existente");
+assert.match(prodConfig, /flesh-to-chrome:publishDomain: false/, "o domínio continua desligado");
+assert.doesNotMatch(fs.readFileSync(path.join(__dirname, "Pulumi.dev.yaml"), "utf8"), /hostedZoneId/, "a dev não tem zona");
+
 console.log("deploy workflow ok");
