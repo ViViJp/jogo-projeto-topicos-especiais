@@ -718,7 +718,8 @@ def prod_mail():
         name=f"_amazonses.{domain}",
         type="TXT",
         ttl=600,
-        records=[identity.verification_token.apply(lambda token: f'"{token}"')],
+        # O provider da AWS já coloca as aspas do TXT; com aspas aqui o Route 53 recusa (""valor"").
+        records=[identity.verification_token],
     )
     for index in range(3):
         token = dkim.dkim_tokens.apply(lambda values, index=index: values[index])

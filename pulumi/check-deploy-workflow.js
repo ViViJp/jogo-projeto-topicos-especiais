@@ -278,4 +278,11 @@ assert.match(prodConfig, /flesh-to-chrome:hostedZoneId: Z[0-9A-Z]+/, "a prod apo
 assert.match(prodConfig, /flesh-to-chrome:publishDomain: true/, "o domínio da prod está publicado (DNS delegado)");
 assert.doesNotMatch(fs.readFileSync(path.join(__dirname, "Pulumi.dev.yaml"), "utf8"), /hostedZoneId/, "a dev não tem zona");
 
+// O provider da AWS já coloca aspas nos valores TXT. Aspas no código viram ""valor"" e o Route 53 recusa.
+const mainPy = fs.readFileSync(path.join(__dirname, "__main__.py"), "utf8");
+const txtBlock = mainPy.match(/"ses-verification",[\s\S]*?\n    \)/);
+assert.ok(txtBlock, "registro TXT de verificação do SES existe");
+assert.match(txtBlock[0], /records=\[identity\.verification_token\]/, "TXT do SES sem aspas extras");
+assert.doesNotMatch(txtBlock[0], /f'"\{token\}"'|f"\\"\{token\}\\""/, "sem aspas em volta do token");
+
 console.log("deploy workflow ok");
