@@ -9,18 +9,24 @@ const MAX_PROTOCOL_TIMESTAMP = Date.UTC(2100, 0, 1);
 const MAX_COORDINATE = 1_000_000;
 const MAX_ABSOLUTE_Y = 10_000;
 const MAX_ABSOLUTE_VELOCITY = 10_000;
-const IDENTIFIER_PATTERN = /^[a-zA-Z0-9_-]{1,32}$/;
+const IDENTIFIER_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
 
 interface RaceScopedMessage {
   protocolVersion: typeof MULTIPLAYER_PROTOCOL_VERSION;
   raceId: string;
 }
 
+export const MAX_DISPLAY_NAME_LENGTH = 24;
+
 export interface PeerStateMessage {
   type: "peer-state";
   protocolVersion: typeof MULTIPLAYER_PROTOCOL_VERSION;
   ready: boolean;
   sentAt: number;
+  /** Nome exibido no lobby, no HUD e no placar. */
+  name: string;
+  /** Peers com DataChannel aberto do lado de quem envia: a largada exige malha completa. */
+  connectedPeers: string[];
 }
 
 export interface RacePrepareMessage extends RaceScopedMessage {
@@ -76,6 +82,17 @@ export interface RaceDnfMessage extends RaceScopedMessage {
   type: "race-dnf";
 }
 
+export interface RematchSignalMessage {
+  type: "rematch-offer" | "rematch-ack" | "rematch-accept" | "rematch-go" | "rematch-decline";
+  protocolVersion: typeof MULTIPLAYER_PROTOCOL_VERSION;
+  inviteCode: string;
+  matchId: string;
+  sentAt: number;
+}
+
+export type RematchOfferMessage = RematchSignalMessage & { type: "rematch-offer" };
+export type RematchAckMessage = RematchSignalMessage & { type: "rematch-ack" };
+
 export type MultiplayerMessage =
   | PeerStateMessage
   | RacePrepareMessage
@@ -83,7 +100,8 @@ export type MultiplayerMessage =
   | PlayerSnapshotMessage
   | RaceStartMessage
   | RaceFinishMessage
-  | RaceDnfMessage;
+  | RaceDnfMessage
+  | RematchSignalMessage;
 
 export type WebRtcSignal =
   | { type: "presence"; requestReply: boolean }
@@ -131,7 +149,12 @@ export function isMultiplayerMessage(value: unknown): value is MultiplayerMessag
 
   switch (value.type) {
     case "peer-state":
-      return typeof value.ready === "boolean" && isTimestamp(value.sentAt);
+      return (
+        typeof value.ready === "boolean" &&
+        isTimestamp(value.sentAt) &&
+        isDisplayName(value.name) &&
+        isIdentifierList(value.connectedPeers, 0, MAX_RACE_PARTICIPANTS - 1)
+      );
     case "race-prepare":
       return hasValidRaceId(value) && isTimestamp(value.sentAt) && isParticipantList(value.participants);
     case "race-ready":
@@ -161,6 +184,12 @@ export function isMultiplayerMessage(value: unknown): value is MultiplayerMessag
       );
     case "race-dnf":
       return hasValidRaceId(value);
+    case "rematch-offer":
+    case "rematch-ack":
+    case "rematch-accept":
+    case "rematch-go":
+    case "rematch-decline":
+      return isIdentifier(value.inviteCode) && isIdentifier(value.matchId) && isTimestamp(value.sentAt);
     default:
       return false;
   }
@@ -171,12 +200,26 @@ function hasValidRaceId(value: Record<string, unknown>): boolean {
 }
 
 function isParticipantList(value: unknown): value is string[] {
+  return isIdentifierList(value, MIN_RACE_PARTICIPANTS, MAX_RACE_PARTICIPANTS);
+}
+
+function isIdentifierList(value: unknown, minimum: number, maximum: number): value is string[] {
   return (
     Array.isArray(value) &&
-    value.length >= MIN_RACE_PARTICIPANTS &&
-    value.length <= MAX_RACE_PARTICIPANTS &&
+    value.length >= minimum &&
+    value.length <= maximum &&
     value.every(isIdentifier) &&
     new Set(value).size === value.length
+  );
+}
+
+/** Texto curto e imprimível: vem de outro cliente e vai direto para a tela. */
+function isDisplayName(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.trim().length > 0 &&
+    value.length <= MAX_DISPLAY_NAME_LENGTH &&
+    !/[\u0000-\u001f\u007f-\u009f]/.test(value)
   );
 }
 
