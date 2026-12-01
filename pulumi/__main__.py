@@ -642,10 +642,12 @@ def players(api):
             allow_admin_create_user_only=True,
         ),
     )
+    # O Cognito aceita um domínio por pool. Na troca do nome, o domínio antigo sai antes de o novo entrar.
     aws.cognito.UserPoolDomain(
         "players-domain",
         domain=cognito_domain_prefix,
         user_pool_id=pool.id,
+        opts=pulumi.ResourceOptions(delete_before_replace=True),
     )
     google = None
     if google_enabled:
