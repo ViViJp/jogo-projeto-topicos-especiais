@@ -13,6 +13,8 @@
 # O digest cobre, por recurso que muda: op, urn, os valores de entrada antigos e novos
 # (oldState.inputs e newState.inputs), diffReasons, replaceReasons e detailedDiff.
 # Chaves em ordem alfabética e passos ordenados, então a mesma mudança dá sempre o mesmo hash.
+# Exceção: nomes que o Pulumi sorteia em recursos novos (lista AUTONAMED abaixo) ficam de fora,
+# porque mudam a cada preview.
 #
 # O JSON completo fica só num arquivo temporário apagado ao sair. Nenhum valor de propriedade vai
 # para a saída, para o resumo ou para o diretório de saída. Sem --show-secrets, o Pulumi já
@@ -38,14 +40,35 @@ jq -r '
       )
   ] | sort | .[]' "$raw" > "$dir/steps.txt"
 
+# Nomes que o Pulumi sorteia (sufixo aleatório) a cada preview de um recurso NOVO. Eles mudam
+# sozinhos entre dois previews do mesmo código e fariam o digest nunca fechar na prod, que só
+# tem recursos novos. Só entram aqui propriedades de nome, só de recursos em criação
+# (create / create-replacement); mudanças em recursos existentes continuam no digest.
+# Se um recurso novo passar a ter nome fixo no código, ele sai desta lista sem perder cobertura.
+AUTONAMED='{
+  "aws:iam/role:Role": ["name"],
+  "aws:iam/rolePolicy:RolePolicy": ["name"],
+  "aws:iam/rolePolicyAttachment:RolePolicyAttachment": ["role"],
+  "aws:lambda/permission:Permission": ["statementId"]
+}'
+
+# Tira de um passo as propriedades sorteadas acima. Uso dentro do jq: `$auto` já vem por --argjson.
+STRIP_AUTO='
+  def strip_auto:
+    if (.op | test("^create")) and (.newState.inputs | type) == "object" then
+      (.urn | split("::")[2]) as $type
+      | reduce ($auto[$type] // [])[] as $k (.; del(.newState.inputs[$k]))
+    else . end;
+'
+
 hash_stdin() {
   if command -v sha256sum > /dev/null; then sha256sum | cut -d' ' -f1; else shasum -a 256 | cut -d' ' -f1; fi
 }
 
 # Impressão por propriedade: "urn <TAB> new:chave <TAB> sha256 do valor". Serve só para dizer,
 # no apply da prod, quais propriedades mudaram desde o preview revisado. Não guarda valores.
-jq -r '
-  .steps[] | select(.op != "same") | .urn as $urn
+jq -r --argjson auto "$AUTONAMED" "$STRIP_AUTO"'
+  .steps[] | select(.op != "same") | strip_auto | .urn as $urn
   | ( (.oldState.inputs // {} | to_entries[] | [$urn, "old:" + .key, (.value | tojson)])
     , (.newState.inputs // {} | to_entries[] | [$urn, "new:" + .key, (.value | tojson)]) )
   | @tsv' "$raw" \
@@ -54,8 +77,8 @@ jq -r '
     done | sort > "$dir/fingerprints.tsv"
 
 canonical() {
-  jq -S -c '
-    [.steps[] | select(.op != "same")
+  jq -S -c --argjson auto "$AUTONAMED" "$STRIP_AUTO"'
+    [.steps[] | select(.op != "same") | strip_auto
       | {
           op,
           urn,
