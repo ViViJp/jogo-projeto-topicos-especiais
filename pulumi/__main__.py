@@ -24,12 +24,18 @@ is_prod = stack == "prod"
 
 zone = None
 if is_prod:
+    # Se a zona pública do domínio já existe e está delegada, hostedZoneId a adota em vez de criar outra.
+    # O ID não é segredo. Depois do primeiro apply a stack já tem a zona no estado.
+    existing_zone_id = config.get("hostedZoneId")
     zone = aws.route53.Zone(
         "flesh-to-chrome-zone",
         name=domain,
         # Preserva a identidade do recurso no estado durante a troca de nome lógico.
         opts=pulumi.ResourceOptions(
             aliases=[pulumi.Alias(name="nihil-legere-possum")],
+            import_=existing_zone_id or None,
+            # A zona é delegada no DNS pai. Apagá-la quebra o domínio.
+            protect=True,
         ),
     )
     pulumi.export("nameservers", zone.name_servers)
