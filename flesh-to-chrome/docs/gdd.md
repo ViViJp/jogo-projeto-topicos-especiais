@@ -1375,11 +1375,13 @@ Corrida competitiva simultânea:
 
 ### Lobby e largada
 
-- a sala aceita até 4 jogadores; o 5º recebe "sala cheia";
-- o anfitrião é o jogador de menor id no lobby;
-- com pelo menos 2 jogadores, o anfitrião larga com ENTER / A;
-- com 4 jogadores a largada é automática;
-- a contagem só começa quando todos os participantes confirmam a largada.
+- a sala aceita até 4 jogadores (anfitrião e até 3 convidados); o 5º recebe "sala cheia";
+- o anfitrião é quem criou a sala, registrado no serviço Partidas;
+- um convidado que sai do lobby libera a vaga; o anfitrião saindo encerra a sala;
+- com pelo menos 2 jogadores, o anfitrião larga com ENTER / A; com 4 a largada é automática;
+- a largada exige malha WebRTC completa (todos conectados a todos) e é confirmada pelo servidor, que define a composição;
+- a contagem só começa quando todos os participantes confirmam a largada;
+- desconexões durante a contagem regressiva cancelam a corrida: ninguém vence.
 
 ## 21.2 Créditos
 
@@ -1435,7 +1437,7 @@ Quando o primeiro jogador termina:
 
 ## 21.7 Desconexão
 
-Quem desconecta durante a corrida sai do placar (SAIU) e a corrida continua para os demais. Se todos os adversários desconectarem antes de alguém terminar, o jogador restante vence automaticamente.
+Quem desconecta durante a corrida aparece como SAIU e a corrida continua para os demais. Quem já tinha terminado mantém a posição. Se todos os adversários desconectarem antes de alguém terminar, o jogador restante vence por abandono, exceto durante a contagem regressiva, quando a corrida é cancelada.
 
 ## 21.8 Empate
 
@@ -1907,7 +1909,7 @@ Se não houver tempo, esta seção permanece apenas como **modelo documentado de
 - [ ] 0,5 s por crédito.
 - [ ] bônus máximo de 10 s.
 - [ ] checkpoint central.
-- [ ] limite de 20 s para o segundo jogador terminar.
+- [ ] limite de 20 s, após o primeiro a terminar, para os demais.
 
 ---
 

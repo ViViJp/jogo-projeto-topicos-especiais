@@ -20,7 +20,8 @@ atrasados e abusos triviais:
 - snapshots precisam ser monotônicos em sequência, horário, créditos e
   checkpoint;
 - `race-prepare` traz a lista de 2 a 4 participantes (anfitrião primeiro, sem
-  repetição) e só é aceito do anfitrião, o menor id do lobby;
+  repetição) e só é aceito do `hostUserId` do serviço Partidas, com a mesma
+  composição registrada no servidor;
 - `race-start` só é aceito do anfitrião que preparou a corrida e dentro
   da janela esperada da contagem regressiva;
 - snapshots, resultados e DNF só são aceitos de participantes da largada atual;
@@ -28,19 +29,28 @@ atrasados e abusos triviais:
   créditos do mapa e o deadline de 20 segundos;
 - SDP, ICE, IDs de sala e peer também são validados antes de chegar ao WebRTC.
 
+O serviço Partidas guarda a composição e a classificação: cada jogador envia o
+próprio resultado e o que observou de cada rival (`observed`), e o placar só é
+confirmado quando todas as observações concordam; divergências ficam em
+`disputed`. Quem sai depois de terminar mantém o resultado observado por todos.
+
 Uma modalidade competitiva com premiação ou ranking exige servidor
 autoritativo (ou validação/replay no servidor). O servidor de sinalização atual
 apenas encaminha presença, SDP e ICE e não pode certificar o resultado.
 
 ## Largada em duas fases
 
-Cada jogador no lobby envia `peer-state` a cada segundo; quem fica 3 s sem
-enviar (saiu ou já está correndo) deixa o lobby. O anfitrião é o menor id entre
-os jogadores do lobby. Com pelo menos 2 jogadores ele inicia com ENTER / A; com
-4 a largada é automática. O anfitrião envia `race-prepare` com a lista de
-participantes (ele e até 3 outros). Cada participante responde `race-ready`; só
-quando todos confirmam é enviado `race-start` com quatro segundos de
-antecedência. A `protocolVersion` passou a 3: clientes antigos (1v1) não entram
+Cada jogador no lobby envia `peer-state` a cada segundo com o nome exibido e os
+peers com quem tem DataChannel aberto (`connectedPeers`). O anfitrião é quem
+criou a sala (`hostUserId`). Ele só pede a largada quando todos os
+participantes do servidor estão prontos e cada um está conectado a todos os
+outros; com 4 a largada é automática. O pedido (`POST /matches/{id}/ready` com
+`start: true`) é recusado para convidados e quando alguém não está pronto;
+convidados sem presença recente saem da sala. Com a partida em `running`, o
+anfitrião envia `race-prepare` com a composição do servidor. Cada participante
+confere anfitrião, composição e conexões e responde `race-ready`; só quando
+todos confirmam é enviado `race-start` com quatro segundos de antecedência.
+Quem não voltar à malha em oito segundos larga como ausente (SAIU). A `protocolVersion` passou a 3: clientes antigos (1v1) não entram
 na mesma corrida. Preparação e confirmação precisam ter o mesmo
 `raceId`. Se qualquer etapa não for concluída em oito segundos, a tentativa é
 cancelada, o lobby mostra a falha e uma nova tentativa só pode começar depois de
@@ -57,8 +67,15 @@ A reconexão do WebSocket não reaproveita automaticamente os DataChannels:
 5. após a recuperação, o cliente reenvia largada, snapshot e eventual
    resultado/DNF da corrida atual;
 6. se o prazo expirar, a desconexão é definitiva: o jogador aparece como SAIU
-   e a corrida segue para os demais. Se todos os adversários saírem antes de
-   alguém terminar, o jogador restante vence.
+   e a corrida segue para os demais; quem já tinha terminado mantém a posição.
+   Se todos os adversários saírem antes de alguém terminar, o jogador restante
+   vence por abandono depois do lease de presença do servidor. Durante a
+   contagem regressiva a corrida é cancelada e ninguém vence; o servidor também
+   não concede abandono nos primeiros 15 s após a largada.
+
+O prazo final (20 s) é calculado a partir do **menor** tempo bruto conhecido,
+não da ordem de chegada das mensagens, e DNF por prazo é derivado dos tempos:
+clientes que recebem os resultados fora de ordem mostram o mesmo placar.
 
 Mensagens antigas que ainda alcancem o cliente são rejeitadas por versão,
 `raceId`, sequência e consistência temporal.
@@ -121,7 +138,9 @@ em dois dispositivos físicos e redes/NATs distintos.
 Use dois a quatro dispositivos reais e marque cada item no comentário do PR:
 
 - [ ] todos entram pelo mesmo convite e veem IDs distintos e `JOGADORES n/4`;
-- [ ] com 1 jogador não é possível largar; com 2 ou 3 só o anfitrião larga com ENTER / A;
+- [ ] com 1 jogador não é possível largar; com 2 ou 3 só o anfitrião (★) larga com ENTER / A;
+- [ ] o anfitrião não consegue largar enquanto algum jogador ainda está "conectando";
+- [ ] um convidado que sai do lobby libera a vaga e outro pode entrar pelo mesmo convite;
 - [ ] com 4 jogadores a largada é automática e um 5º recebe "sala cheia";
 - [ ] a contagem regressiva só aparece depois de todos confirmarem;
 - [ ] todos os cronômetros iniciam juntos;
@@ -137,6 +156,10 @@ Use dois a quatro dispositivos reais e marque cada item no comentário do PR:
 - [ ] desconectar um dispositivo por mais de dez segundos marca SAIU e a corrida continua;
       com todos os rivais fora, o restante vence;
 - [ ] todos concluem a pista e exibem o mesmo placar (posições, tempos e créditos);
+- [ ] quem termina e depois fecha o jogo continua com a posição no placar de todos;
+- [ ] fechar todos os rivais durante a contagem mostra "CORRIDA CANCELADA", sem vitória;
+- [ ] nomes e cores de cada jogador são os mesmos em todas as telas;
+- [ ] revanche: o anfitrião abre, cada rival aceita ou recusa, e a nova sala larga com 2 ou mais;
 - [ ] quem passa do limite de 20 segundos após o primeiro a terminar recebe DNF.
 
 Registre navegador, sistema, tipo de rede, uso de STUN/TURN e, se possível,

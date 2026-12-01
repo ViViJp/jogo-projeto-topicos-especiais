@@ -77,8 +77,8 @@ o botão de copiar convite. As portas 1234 e 8080 precisam estar liberadas no
 firewall da máquina que executa o projeto.
 
 O cliente deduz `ws://<host-do-jogo>:8080/ws`. Outro servidor pode ser escolhido
-com `?signal=wss%3A%2F%2Fmeu-dominio%2Fws`. Para manter o teste antigo somente
-entre abas, use `?signal=local`.
+com `?signal=wss%3A%2F%2Fmeu-dominio%2Fws`. Para testar somente entre abas, use
+`?signal=local` (o multiplayer continua exigindo login, uma conta por aba/perfil).
 
 ### Redes diferentes e TURN
 
@@ -104,8 +104,10 @@ A pista multiplayer usa o mapa Tiled próprio
 `flesh-to-chrome/src/assets/maps/multiplayer/multiplayer-race.tmj`, derivado da
 Fase 5 e estendido no lugar do trecho contemplativo/Portão. Ela é independente
 da campanha e dura aproximadamente 120 s.
-A corrida aceita de 2 a 4 jogadores: com pelo menos 2 na sala, o anfitrião
-(menor id do lobby) larga com ENTER / A; com 4 a largada é automática.
+A corrida aceita de 2 a 4 jogadores autenticados: com pelo menos 2 na sala e
+todos conectados entre si, o anfitrião (quem criou a sala) larga com ENTER / A;
+com 4 a largada é automática. O serviço Partidas registra a composição e
+confirma o placar por consenso entre os participantes.
 Todos começam com os quatro implantes, têm cópias próprias dos 20
 créditos e não colidem entre si. Há um checkpoint central; morrer mantém os
 créditos coletados e não interrompe o cronômetro. Quando o primeiro termina, os

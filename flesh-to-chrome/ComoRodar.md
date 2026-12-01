@@ -89,7 +89,7 @@ Abra a mesma URL em cada aba:
 http://localhost:1234/?signal=local&room=TESTE
 ```
 
-O parâmetro `signal=local` utiliza `BroadcastChannel` e dispensa o servidor WebSocket. Todas as abas devem usar exatamente o mesmo valor de `room`.
+O parâmetro `signal=local` utiliza `BroadcastChannel` e dispensa o servidor WebSocket. Todas as abas devem usar exatamente o mesmo valor de `room`. O multiplayer exige login: use um perfil de navegador (ou janela anônima) por conta.
 
 Esse modo serve apenas para testes no mesmo navegador e no mesmo dispositivo. Ele não conecta computadores diferentes.
 
@@ -120,7 +120,7 @@ Abra o endereço que utiliza o IP da rede local. Para gerar um convite válido, 
 3. Selecione **Copiar convite da sala**.
 4. Envie o link copiado para até três outros jogadores.
 5. Cada convidado deve abrir o link completo no navegador.
-6. O lobby mostra `JOGADORES n/4`. Com pelo menos 2 jogadores, o anfitrião (indicado no lobby) inicia a corrida com **ENTER / A**.
+6. O lobby mostra `JOGADORES n/4` com o estado de cada um. O anfitrião (★, quem criou a sala) inicia com **ENTER / A** quando há pelo menos 2 jogadores e todos estão conectados entre si.
 7. Com 4 jogadores conectados, a largada começa automaticamente. Um 5º jogador recebe "sala cheia".
 
 O link contém um identificador semelhante a:
