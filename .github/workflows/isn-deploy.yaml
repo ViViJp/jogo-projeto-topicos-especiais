@@ -164,7 +164,9 @@ jobs:
   # Aplica o mesmo commit. A dev roda direto. A prod espera os revisores do ambiente "production".
   apply:
     needs: preview
-    if: ${{ needs.preview.result == 'success' && (github.event_name == 'workflow_run' || inputs.apply) }}
+    # !failure() && !cancelled() é necessário: no caminho automático o job validate é pulado, e sem isso
+    # o GitHub pula o apply junto, mesmo com o preview verde. O preview precisa ter passado de fato.
+    if: ${{ !failure() && !cancelled() && needs.preview.result == 'success' && (github.event_name == 'workflow_run' || inputs.apply) }}
     runs-on: ubuntu-latest
     environment: ${{ (github.event_name == 'workflow_run' || inputs.stack == 'dev') && 'dev' || 'production' }}
     permissions:

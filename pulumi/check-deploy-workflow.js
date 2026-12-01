@@ -167,6 +167,10 @@ assert.doesNotMatch(workflow, /pulumi preview/, "o workflow não chama pulumi pr
 const applyJob = workflow.slice(workflow.indexOf("\n  apply:"));
 assert.match(applyJob, /needs: preview/, "apply depende do preview");
 assert.match(applyJob, /needs\.preview\.result == 'success'/, "apply só roda com preview bem-sucedido");
+// No deploy automático o validate é pulado. Sem uma função de status no if, o GitHub pula o apply junto.
+const applyIf = applyJob.match(/\n    if: (.*)\n/)[1];
+assert.match(applyIf, /!failure\(\)/, "apply usa !failure() para não herdar o skip do validate");
+assert.match(applyIf, /!cancelled\(\)/, "apply usa !cancelled()");
 assert.match(applyJob, /STACK == 'prod'[\s\S]*digest/, "prod confere o plano revisado antes de aplicar");
 assert.ok(applyJob.indexOf("verify-plan.sh") > 0, "o apply chama verify-plan.sh");
 assert.ok(applyJob.indexOf("verify-plan.sh") < applyJob.indexOf("pulumi up --yes"), "a conferência vem antes do pulumi up");
