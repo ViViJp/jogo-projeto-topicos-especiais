@@ -139,6 +139,63 @@ const reordered = JSON.stringify({
 });
 assert.equal(digestOf(reordered).digest, t15, "ordem das chaves e passos same não mudam o digest");
 
+// Nomes sorteados pelo Pulumi em recursos novos não podem mudar o digest entre dois previews.
+const ROLE = "urn:pulumi:prod::flesh-to-chrome::aws:iam/role:Role::conta-role";
+const PERM = "urn:pulumi:prod::flesh-to-chrome::aws:lambda/permission:Permission::conta-invoke";
+const FN = "urn:pulumi:prod::flesh-to-chrome::aws:lambda/function:Function::conta";
+
+function createPlan(roleName, statementId, fnTimeout = 10, op = "create") {
+  return JSON.stringify({
+    steps: [
+      { op, urn: ROLE, newState: { inputs: { name: roleName, assumeRolePolicy: "p" } } },
+      { op, urn: PERM, newState: { inputs: { statementId, action: "lambda:InvokeFunction" } } },
+      { op: "create", urn: FN, newState: { inputs: { timeout: fnTimeout, name: "conta" } } },
+    ],
+  });
+}
+
+const autoA = digestOf(createPlan("conta-role-a1b2c3d", "conta-invoke-111")).digest;
+const autoB = digestOf(createPlan("conta-role-z9y8x7w", "conta-invoke-222")).digest;
+assert.equal(autoA, autoB, "nome de papel e statementId sorteados não podem mudar o digest");
+
+// Outras propriedades dos mesmos recursos continuam contando.
+assert.notEqual(autoA, digestOf(createPlan("conta-role-a1b2c3d", "conta-invoke-111", 60)).digest);
+assert.notEqual(
+  autoA,
+  digestOf(createPlan("x", "y").replace('"assumeRolePolicy":"p"', '"assumeRolePolicy":"outra"')).digest,
+  "mudança real no recurso novo muda o digest",
+);
+
+// A exceção vale só para criação: renomear um recurso que já existe muda o digest.
+const renameExisting = (name) =>
+  digestOf(
+    JSON.stringify({
+      steps: [{
+        op: "update",
+        urn: ROLE,
+        oldState: { inputs: { name: "conta-role-antigo" } },
+        newState: { inputs: { name } },
+        diffReasons: ["name"],
+        detailedDiff: { name: { kind: "update", inputDiff: true } },
+      }],
+    }),
+  ).digest;
+assert.notEqual(renameExisting("conta-role-1"), renameExisting("conta-role-2"), "update de nome continua no digest");
+
+// Só as propriedades da lista saem: outra propriedade 'name' (ex.: Lambda) continua contando.
+const fnName = (name) =>
+  digestOf(JSON.stringify({ steps: [{ op: "create", urn: FN, newState: { inputs: { name } } }] })).digest;
+assert.notEqual(fnName("a"), fnName("b"), "name de outro tipo de recurso continua no digest");
+
+// As impressões também não apontam os nomes sorteados como diferença.
+const fpA = digestOf(createPlan("conta-role-a1b2c3d", "s1")).run.out;
+const fpB = digestOf(createPlan("conta-role-z9y8x7w", "s2")).run.out;
+assert.equal(
+  fs.readFileSync(path.join(fpA, "fingerprints.tsv"), "utf8"),
+  fs.readFileSync(path.join(fpB, "fingerprints.tsv"), "utf8"),
+  "fingerprints iguais quando só os nomes sorteados mudam",
+);
+
 // Segredos: nenhum valor de propriedade aparece na saída nem nos arquivos gravados.
 const secret = "SEGREDO-NAO-VAZAR-123";
 const leaky = digestOf(planWith({ timeout: 15, token: secret, password: { secret: secret } }));

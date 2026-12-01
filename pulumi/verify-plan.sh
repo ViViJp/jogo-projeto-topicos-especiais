@@ -27,7 +27,7 @@ if [ -z "$reviewed" ] || [ "$current" != "$reviewed" ]; then
       } | cut -f1-3
     )"
     if [ -n "$diff_lines" ]; then
-      printf '%s\n' "$diff_lines" | awk -F'\t' '{ print $1 "  " $2 "  " $3 }' | sed 's#urn:pulumi:[^:]*::[^:]*::##' | sort | uniq -c | head -60
+      printf '%s\n' "$diff_lines" | awk -F'\t' '{ print $1 "  " $2 "  " $3 }' | sed 's#urn:pulumi:[^:]*::[^:]*::##' | sort | uniq -c | head -200
     else
       echo "(nenhuma propriedade de entrada diferente: a mudança está em op, diffReasons ou detailedDiff)"
     fi
