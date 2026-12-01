@@ -8,6 +8,7 @@
 # Grava no diretório:
 #   steps.txt   o que muda: "op urn" e os caminhos das propriedades alteradas, sem valores
 #   digest.txt  SHA-256 do plano canônico
+#   fingerprints.tsv  recurso, propriedade e SHA-256 do valor (sem valores), para apontar o que mudou
 #
 # O digest cobre, por recurso que muda: op, urn, os valores de entrada antigos e novos
 # (oldState.inputs e newState.inputs), diffReasons, replaceReasons e detailedDiff.
@@ -36,6 +37,21 @@ jq -r '
         | if ($paths | length) > 0 then " [" + ($paths | join(", ")) + "]" else "" end
       )
   ] | sort | .[]' "$raw" > "$dir/steps.txt"
+
+hash_stdin() {
+  if command -v sha256sum > /dev/null; then sha256sum | cut -d' ' -f1; else shasum -a 256 | cut -d' ' -f1; fi
+}
+
+# Impressão por propriedade: "urn <TAB> new:chave <TAB> sha256 do valor". Serve só para dizer,
+# no apply da prod, quais propriedades mudaram desde o preview revisado. Não guarda valores.
+jq -r '
+  .steps[] | select(.op != "same") | .urn as $urn
+  | ( (.oldState.inputs // {} | to_entries[] | [$urn, "old:" + .key, (.value | tojson)])
+    , (.newState.inputs // {} | to_entries[] | [$urn, "new:" + .key, (.value | tojson)]) )
+  | @tsv' "$raw" \
+  | while IFS=$'\t' read -r urn key value; do
+      printf '%s\t%s\t%s\n' "$urn" "$key" "$(printf '%s' "$value" | hash_stdin)"
+    done | sort > "$dir/fingerprints.tsv"
 
 canonical() {
   jq -S -c '

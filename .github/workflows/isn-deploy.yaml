@@ -161,6 +161,15 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           echo "digest=$(cat "$RUNNER_TEMP/preview/digest.txt")" >> "$GITHUB_OUTPUT"
 
+      # Só recurso, propriedade e hash de cada valor. Serve para apontar o que mudou se o apply da prod parar.
+      - name: Guardar as impressões do plano revisado
+        if: env.STACK == 'prod'
+        uses: actions/upload-artifact@v4
+        with:
+          name: plan-fingerprints
+          path: ${{ runner.temp }}/preview/fingerprints.tsv
+          retention-days: 3
+
   # Aplica o mesmo commit. A dev roda direto. A prod espera os revisores do ambiente "production".
   apply:
     needs: preview
@@ -222,6 +231,13 @@ jobs:
 
       # Na prod, o plano aplicado tem de ser o que os revisores viram no preview.
       # Se o plano mudou entre o preview e a aprovação, o job para e pede um novo preview.
+      - name: Baixar as impressões do plano revisado
+        if: env.STACK == 'prod'
+        uses: actions/download-artifact@v4
+        with:
+          name: plan-fingerprints
+          path: ${{ runner.temp }}/reviewed
+
       - name: Conferir que o plano é o revisado
         if: env.STACK == 'prod'
         working-directory: pulumi
@@ -231,7 +247,7 @@ jobs:
         run: |
           set -euo pipefail
           source venv/bin/activate
-          bash ./verify-plan.sh "$REVIEWED_DIGEST" "$RUNNER_TEMP/apply-check"
+          bash ./verify-plan.sh "$REVIEWED_DIGEST" "$RUNNER_TEMP/apply-check" "$RUNNER_TEMP/reviewed/fingerprints.tsv"
 
       - name: Publicar
         working-directory: pulumi
