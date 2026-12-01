@@ -181,4 +181,12 @@ assert.equal(
 );
 assert.doesNotMatch(workflow, /pulumi stack select "\$STACK"/, "nenhuma seleção de stack sem organização");
 
+// 7. O Cognito só aceita um domínio por pool: a troca precisa apagar o antigo antes de criar o novo.
+const program = fs.readFileSync(path.join(__dirname, "__main__.py"), "utf8");
+assert.match(
+  program,
+  /UserPoolDomain\(\s*"players-domain"[\s\S]*?delete_before_replace=True/,
+  "players-domain troca com delete_before_replace",
+);
+
 console.log("deploy workflow ok");
