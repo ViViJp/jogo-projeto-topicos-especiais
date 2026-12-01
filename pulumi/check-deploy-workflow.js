@@ -51,10 +51,12 @@ function digestOf(plan) {
   return { digest: fs.readFileSync(path.join(run.out, "digest.txt"), "utf8").trim(), run };
 }
 
-function runVerify(reviewed, plan) {
+function runVerify(reviewed, plan, fingerprints) {
   const bin = fakePulumi(`cat <<'JSON'\n${plan}\nJSON`);
   const out = fs.mkdtempSync(path.join(os.tmpdir(), "verify-out-"));
-  return spawnSync("bash", [verifyScript, reviewed, out], {
+  const args = [verifyScript, reviewed, out];
+  if (fingerprints) args.push(fingerprints);
+  return spawnSync("bash", args, {
     env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
     encoding: "utf8",
   });
@@ -141,7 +143,7 @@ assert.equal(digestOf(reordered).digest, t15, "ordem das chaves e passos same n�
 const secret = "SEGREDO-NAO-VAZAR-123";
 const leaky = digestOf(planWith({ timeout: 15, token: secret, password: { secret: secret } }));
 const files = fs.readdirSync(leaky.run.out);
-assert.deepEqual(files.sort(), ["digest.txt", "steps.txt"], "só steps.txt e digest.txt ficam no diretório");
+assert.deepEqual(files.sort(), ["digest.txt", "fingerprints.tsv", "steps.txt"], "só os três arquivos sem valores ficam no diretório");
 for (const name of files) {
   assert.ok(!fs.readFileSync(path.join(leaky.run.out, name), "utf8").includes(secret), `${name} vazou valor`);
 }
@@ -154,6 +156,18 @@ assert.equal(same.status, 0, same.stdout + same.stderr);
 const changed = runVerify(t15, planWith({ timeout: 60 }));
 assert.equal(changed.status, 1, "plano com valor diferente do revisado tem de bloquear");
 assert.match(changed.stdout, /O plano mudou/);
+// Quando o plano muda, o bloqueio aponta recurso e propriedade, sem valores nem hashes.
+const reviewedRun = digestOf(planWith({ timeout: 15, token: secret }));
+const reviewedFingerprints = path.join(reviewedRun.run.out, "fingerprints.tsv");
+const diag = runVerify(reviewedRun.digest, planWith({ timeout: 60, token: secret }), reviewedFingerprints);
+assert.equal(diag.status, 1);
+assert.match(diag.stdout, /Propriedades que diferem/);
+assert.match(diag.stdout, /urn:lambda\s+new:timeout/, "aponta o recurso e a propriedade que mudaram");
+assert.doesNotMatch(diag.stdout, /new:token/, "propriedade igual não aparece");
+assert.ok(!diag.stdout.includes(secret) && !diag.stderr.includes(secret), "o diagnóstico não vaza valor");
+assert.doesNotMatch(diag.stdout, /\b[0-9a-f]{64}\b(?![\s\S]*atual)/, "não imprime hash de valor");
+const unchanged = runVerify(reviewedRun.digest, planWith({ timeout: 15, token: secret }), reviewedFingerprints);
+assert.equal(unchanged.status, 0, "plano igual segue passando com as impressões");
 assert.equal(runVerify("", planWith({ timeout: 15 })).status, 1, "digest revisado vazio bloqueia");
 assert.notEqual(runVerify(t15, "not json").status, 0, "preview quebrado bloqueia");
 
@@ -173,6 +187,8 @@ assert.match(applyIf, /!failure\(\)/, "apply usa !failure() para não herdar o s
 assert.match(applyIf, /!cancelled\(\)/, "apply usa !cancelled()");
 assert.match(applyJob, /STACK == 'prod'[\s\S]*digest/, "prod confere o plano revisado antes de aplicar");
 assert.ok(applyJob.indexOf("verify-plan.sh") > 0, "o apply chama verify-plan.sh");
+assert.match(workflow, /name: plan-fingerprints/, "o preview guarda as impressões do plano revisado");
+assert.match(applyJob, /download-artifact@v4[\s\S]*plan-fingerprints/, "o apply baixa as impressões");
 assert.ok(applyJob.indexOf("verify-plan.sh") < applyJob.indexOf("pulumi up --yes"), "a conferência vem antes do pulumi up");
 
 // 6. A dev automática não alcança a prod.
