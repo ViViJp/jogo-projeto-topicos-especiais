@@ -43,6 +43,7 @@ defaults:
 
 env:
   STACK: ${{ github.event_name == 'workflow_run' && 'dev' || inputs.stack }}
+  PULUMI_ORG: JPIFSC-org
   DEPLOY_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
 
 jobs:
@@ -146,8 +147,9 @@ jobs:
           python -m venv venv
           ./venv/bin/pip install -r requirements.txt
           source venv/bin/activate
-          pulumi stack select "$STACK"
-          test "$(pulumi stack --show-name)" = "$STACK"
+          pulumi stack select "$PULUMI_ORG/flesh-to-chrome/$STACK"
+          name="$(pulumi stack --show-name)"
+          test "${name##*/}" = "$STACK"
           bash ./preview.sh "$RUNNER_TEMP/preview"
           {
             echo "### Preview da stack $STACK"
@@ -212,8 +214,9 @@ jobs:
           python -m venv venv
           ./venv/bin/pip install -r requirements.txt
           source venv/bin/activate
-          pulumi stack select "$STACK"
-          test "$(pulumi stack --show-name)" = "$STACK"
+          pulumi stack select "$PULUMI_ORG/flesh-to-chrome/$STACK"
+          name="$(pulumi stack --show-name)"
+          test "${name##*/}" = "$STACK"
 
       # Na prod, o plano aplicado tem de ser o que os revisores viram no preview.
       # Se o plano mudou entre o preview e a aprovação, o job para e pede um novo preview.

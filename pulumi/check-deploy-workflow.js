@@ -174,5 +174,11 @@ assert.ok(applyJob.indexOf("verify-plan.sh") < applyJob.indexOf("pulumi up --yes
 // 6. A dev automática não alcança a prod.
 assert.match(workflow, /STACK: \$\{\{ github\.event_name == 'workflow_run' && 'dev' \|\| inputs\.stack \}\}/, "no caminho automático a stack é fixa em dev");
 assert.match(workflow, /pulumi stack --show-name/, "o job confere o nome da stack selecionada");
+assert.equal(
+  (workflow.match(/pulumi stack select "\$PULUMI_ORG\/flesh-to-chrome\/\$STACK"/g) || []).length,
+  2,
+  "preview e apply selecionam a stack com a organização e o projeto",
+);
+assert.doesNotMatch(workflow, /pulumi stack select "\$STACK"/, "nenhuma seleção de stack sem organização");
 
 console.log("deploy workflow ok");
