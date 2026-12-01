@@ -1,11 +1,15 @@
+/** Vagas por sala: o multiplayer aceita de 2 a 4 jogadores. */
+const ROOM_SLOTS = 4;
+
 function authorizeIdentity(connection, envelope) {
   if (!connection?.userId || !connection?.matchId || !envelope) return false;
   return envelope.roomId === connection.matchId && envelope.from === connection.userId;
 }
 
 function claimSlot(occupied) {
-  if (!occupied.includes(0)) return 0;
-  if (!occupied.includes(1)) return 1;
+  for (let slot = 0; slot < ROOM_SLOTS; slot += 1) {
+    if (!occupied.includes(slot)) return slot;
+  }
   return null;
 }
 
@@ -17,7 +21,7 @@ function recordExpired(record, nowSeconds) {
 }
 
 function replacementPlan(slots, peer, userId, nowSeconds) {
-  const list = [slots?.[0] || null, slots?.[1] || null];
+  const list = Array.from({ length: ROOM_SLOTS }, (_, index) => slots?.[index] || null);
   const ownIndex = list.findIndex((slot) => slot?.peerId === userId);
   let slot = ownIndex;
   if (slot < 0) {
@@ -41,4 +45,4 @@ function disconnectMayRelease(record, connectionId) {
   return Boolean(record?.connectionId) && record.connectionId === connectionId;
 }
 
-module.exports = { authorizeIdentity, claimSlot, disconnectMayRelease, recordExpired, replacementPlan };
+module.exports = { ROOM_SLOTS, authorizeIdentity, claimSlot, disconnectMayRelease, recordExpired, replacementPlan };

@@ -1,5 +1,15 @@
 const assert = require("assert");
-const { PRESENCE_LEASE_MS, allParticipantsStale, awardDisconnectAllowed, presenceFresh, presenceState } = require("./lease");
+const {
+  PRESENCE_LEASE_MS,
+  allParticipantsStale,
+  awardDisconnectAllowed,
+  earlyAbandon,
+  guestIds,
+  participantIds,
+  presenceFresh,
+  presenceMap,
+  presenceState,
+} = require("./lease");
 
 const now = Date.parse("2026-11-25T12:00:00.000Z");
 const match = {
@@ -25,4 +35,23 @@ match.presence.guest.lastSeenAt = new Date(now - PRESENCE_LEASE_MS - 1).toISOStr
 assert.equal(awardDisconnectAllowed(match, "host", now), true, "ausência confirmada depois do prazo libera o abandono");
 assert.equal(awardDisconnectAllowed({ hostUserId: "host", guestUserId: "guest", presence: {} }, "host", now), false);
 
-console.log("match lease: presença, retomada e expiração OK");
+// Até quatro participantes; o campo legado guestUserId continua aceito.
+assert.deepEqual(participantIds({ hostUserId: "h", guestUserIds: ["a", "b", "c"] }), ["h", "a", "b", "c"]);
+assert.deepEqual(guestIds({ hostUserId: "h", guestUserId: "a", guestUserIds: ["a", "b"] }), ["a", "b"]);
+const fresh = new Date(now - 1_000).toISOString();
+const stale = new Date(now - PRESENCE_LEASE_MS - 1).toISOString();
+const squad = {
+  hostUserId: "h",
+  guestUserIds: ["a", "b"],
+  presence: { h: { lastSeenAt: fresh }, a: { lastSeenAt: stale }, b: { lastSeenAt: fresh } },
+};
+assert.equal(awardDisconnectAllowed(squad, "h", now), false, "um rival ainda presente impede a vitória por abandono");
+squad.presence.b.lastSeenAt = stale;
+assert.equal(awardDisconnectAllowed(squad, "h", now), true);
+assert.equal(presenceState({ ...squad, departedUserIds: ["h"] }, "h", now), "absent", "quem saiu da corrida conta como ausente");
+assert.deepEqual(presenceMap(squad, now), { h: "present", a: "absent", b: "absent" });
+assert.equal(earlyAbandon({ startedAt: new Date(now - 5_000).toISOString() }, now), true, "a contagem não gera vitória");
+assert.equal(earlyAbandon({ startedAt: new Date(now - 60_000).toISOString() }, now), false);
+assert.equal(earlyAbandon({}, now), true);
+
+console.log("match lease: presença de 2 a 4, retomada, abandono precoce e expiração OK");

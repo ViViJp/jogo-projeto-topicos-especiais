@@ -2,9 +2,23 @@ const crypto = require("crypto");
 const { DynamoDBClient } = require("@aws-sdk/client-dynamodb");
 const { DynamoDBDocumentClient, DeleteCommand, GetCommand, PutCommand, QueryCommand, TransactWriteCommand, UpdateCommand } = require("@aws-sdk/lib-dynamodb");
 const { generateCode, normalizeCode, hashCode } = require("./codes");
-const { buildRaceResult, incompleteConfirmation, normalizeParticipant, submissionsAgree } = require("./results");
+const { buildRaceResult, incompleteConfirmation, normalizeParticipant, resolveStandings } = require("./results");
 const { consumeDecision, issueDecision } = require("./ticket");
-const { PRESENCE_LEASE_MS, participantIds, presenceFresh, presenceState, allParticipantsStale, awardDisconnectAllowed } = require("./lease");
+const {
+  MAX_PARTICIPANTS,
+  PRESENCE_LEASE_MS,
+  allParticipantsStale,
+  awardDisconnectAllowed,
+  departedIds,
+  earlyAbandon,
+  guestIds,
+  participantIds,
+  presenceFresh,
+  presenceMap,
+  presenceState,
+} = require("./lease");
+
+const MIN_PARTICIPANTS = 2;
 const { rematchBlocked } = require("./rematch");
 
 const db = DynamoDBDocumentClient.from(new DynamoDBClient({}));
@@ -41,7 +55,13 @@ function publicMatch(item, userId) {
     rulesVersion: item.rulesVersion,
     lobbyExpiresAt: item.lobbyExpiresAt,
     hostUserId: item.hostUserId,
-    guestUserId: item.guestUserId || null,
+    // guestUserId: primeiro convidado, mantido para clientes 1v1.
+    guestUserId: guestIds(item)[0] || null,
+    guestUserIds: guestIds(item),
+    departedUserIds: departedIds(item),
+    // Lease de presença expirado: a largada remove esses convidados da sala.
+    absentUserIds: participantIds(item).filter((id) => presenceState(item, id) === "absent"),
+    maxParticipants: MAX_PARTICIPANTS,
     ready: item.ready || {},
     result: item.result || null,
     resultStatus: item.resultStatus || "none",
@@ -137,6 +157,8 @@ exports.handler = async (event) => {
         inviteCode: normalizeCode(body.inviteCode),
         result: body.result,
         observedOpponent: body.observedOpponent,
+        observed: body.observed,
+        ...(body.start === true ? { start: true } : {}),
         ...(body.disconnect === true ? { disconnect: true } : {}),
         ...(body.intent === "rematch" ? { intent: "rematch" } : {}),
       }))
@@ -162,11 +184,11 @@ exports.handler = async (event) => {
 
     const match = await getKey(`MATCH#${id}`, "META");
     if (!match) return fail(404, "NOT_FOUND", "Partida ausente.", requestId);
-    const participant = match.hostUserId === userId || match.guestUserId === userId;
+    const participant = participantIds(match).includes(userId);
     if (!participant) return fail(403, "FORBIDDEN", "Partida de outro jogador.", requestId);
     if (method === "GET" && read) return response(200, publicMatch(await settleIfExpired(match), userId));
     if (method === "POST" && heartbeat) return heartbeatMatch(userId, match, body, requestId);
-    if (method === "POST" && ready) return markReady(userId, match, body.operationId, mark, requestId);
+    if (method === "POST" && ready) return markReady(userId, match, body, mark, requestId);
     if (method === "POST" && leave) return leaveMatch(userId, match, body.operationId, mark, requestId);
     if (method === "POST" && recover) return recoverMatch(userId, match, body.operationId, mark, requestId);
     if (method === "POST" && finish) return finishMatch(userId, match, body, mark, requestId);
@@ -215,18 +237,34 @@ async function consumeStoredTicket(ticket) {
   return { accepted: true, userId: decision.userId, matchId: decision.matchId };
 }
 
+/** Itens comuns ao encerramento: libera vínculos ativos, grava histórico e publica o evento. */
+function closingItems(match, result, resultStatus, finishedAt, operationId, detail) {
+  const participants = participantIds(match);
+  const holders = participants.filter((id) => !departedIds(match).includes(id));
+  return [
+    ...holders.map((participant) => ({
+      Delete: { TableName: table, Key: { pk: `USER#${participant}`, sk: "ACTIVE" } },
+    })),
+    ...participants.map((participant) => ({
+      Put: {
+        TableName: table,
+        Item: {
+          pk: `USER#${participant}`, sk: `RESULT#${finishedAt}#${match.id}`,
+          matchId: match.id, at: finishedAt, result, resultStatus,
+        },
+        ConditionExpression: "attribute_not_exists(pk)",
+      },
+    })),
+    outboxPut(match.id, operationId, "match.finished", participants, finishedAt, detail),
+  ];
+}
+
 async function closeMissingConfirmation(match, operationId) {
+  if (match.state !== "running") return match;
   const ids = participantIds(match);
-  const submitted = ids.filter((id) => match.submissions?.[id]);
-  const missingUserId = submitted.length === 1 ? ids.find((id) => id !== submitted[0]) : null;
-  const state = missingUserId ? presenceState(match, missingUserId) : "unknown";
-  const decision = incompleteConfirmation(match.submissions, ids, Date.now(), {
-    opponentAbsent: state === "absent",
-    opponentPresent: state === "present",
-  });
-  if (!decision || match.state !== "running") return match;
+  const decision = incompleteConfirmation(match.submissions, ids, Date.now(), { presence: presenceMap(match) });
+  if (!decision) return match;
   const finishedAt = decision.result.finishedAt;
-  const participants = ids;
   try {
     await db.send(new TransactWriteCommand({ TransactItems: [
       {
@@ -243,24 +281,12 @@ async function closeMissingConfirmation(match, operationId) {
           },
         },
       },
-      ...participants.map((participant) => ({
-        Delete: { TableName: table, Key: { pk: `USER#${participant}`, sk: "ACTIVE" } },
-      })),
-      ...participants.map((participant) => ({
-        Put: {
-          TableName: table,
-          Item: {
-            pk: `USER#${participant}`, sk: `RESULT#${finishedAt}#${match.id}`,
-            matchId: match.id, at: finishedAt, result: decision.result, resultStatus: decision.resultStatus,
-          },
-          ConditionExpression: "attribute_not_exists(pk)",
-        },
-      })),
-      outboxPut(match.id, operationId, "match.finished", participants, finishedAt, {
+      ...closingItems(match, decision.result, decision.resultStatus, finishedAt, operationId, {
         winnerUserId: decision.result.winnerUserId,
         reason: decision.result.reason,
         missingConfirmation: true,
         unconfirmedUserId: decision.result.unconfirmedUserId,
+        unconfirmedUserIds: decision.result.unconfirmedUserIds,
       }),
     ] }));
   } catch (err) {
@@ -426,13 +452,29 @@ async function joinMatch(userId, body, mark, requestId) {
   const invite = await getKey(`INVITE#${hashCode(code)}`, "META");
   if (!invite || invite.consumed || invite.expiresAt <= nowIso()) return fail(422, "INVITE_REJECTED", "Convite inválido.", requestId);
   const match = await getKey(`MATCH#${invite.matchId}`, "META");
-  if (!match || match.state !== "lobby" || match.guestUserId || match.hostUserId === userId || match.lobbyExpiresAt <= nowIso()) {
+  const guests = match ? guestIds(match) : [];
+  if (
+    !match
+    || match.state !== "lobby"
+    || match.hostUserId === userId
+    || guests.includes(userId)
+    || match.lobbyExpiresAt <= nowIso()
+  ) {
     return fail(422, "INVITE_REJECTED", "Convite inválido.", requestId);
   }
+  if (guests.length >= MAX_PARTICIPANTS - 1) return fail(409, "MATCH_FULL", "A sala já tem 4 jogadores.", requestId);
   const joinedAt = nowIso();
+  const nextGuests = [...guests, userId];
+  // O convite vale até a sala lotar ou a corrida começar.
+  const full = nextGuests.length >= MAX_PARTICIPANTS - 1;
   const presence = { ...(match.presence || {}), [userId]: { lastSeenAt: joinedAt, connected: false } };
   const ready = { ...(match.ready || {}), [userId]: false };
-  const payload = publicMatch({ ...match, guestUserId: userId, presence, ready, revision: match.revision + 1 }, userId);
+  const payload = publicMatch({ ...match, guestUserIds: nextGuests, presence, ready, revision: match.revision + 1 }, userId);
+  const inviteGuard = {
+    TableName: table,
+    Key: { pk: invite.pk, sk: "META" },
+    ConditionExpression: "consumed = :no AND expiresAt > :now",
+  };
   await db.send(
     new TransactWriteCommand({
       TransactItems: [
@@ -440,24 +482,24 @@ async function joinMatch(userId, body, mark, requestId) {
           Update: {
             TableName: table,
             Key: { pk: match.pk, sk: "META" },
-            UpdateExpression: "SET guestUserId = :guest, presence = :presence, ready = :ready, revision = revision + :one",
-            ConditionExpression: "#state = :lobby AND attribute_not_exists(guestUserId) AND hostUserId <> :guest AND lobbyExpiresAt > :now",
+            UpdateExpression: "SET guestUserIds = :guests, presence = :presence, ready = :ready, revision = revision + :one",
+            ConditionExpression: "#state = :lobby AND revision = :revision AND hostUserId <> :user AND lobbyExpiresAt > :now",
             ExpressionAttributeNames: { "#state": "state" },
             ExpressionAttributeValues: {
-              ":guest": userId, ":presence": presence, ":ready": ready,
-              ":one": 1, ":lobby": "lobby", ":now": joinedAt,
+              ":guests": nextGuests, ":presence": presence, ":ready": ready, ":user": userId,
+              ":one": 1, ":lobby": "lobby", ":now": joinedAt, ":revision": match.revision,
             },
           },
         },
-        {
-          Update: {
-            TableName: table,
-            Key: { pk: invite.pk, sk: "META" },
-            UpdateExpression: "SET consumed = :yes",
-            ConditionExpression: "consumed = :no AND expiresAt > :now",
-            ExpressionAttributeValues: { ":yes": true, ":no": false, ":now": nowIso() },
-          },
-        },
+        full
+          ? {
+            Update: {
+              ...inviteGuard,
+              UpdateExpression: "SET consumed = :yes",
+              ExpressionAttributeValues: { ":yes": true, ":no": false, ":now": joinedAt },
+            },
+          }
+          : { ConditionCheck: { ...inviteGuard, ExpressionAttributeValues: { ":no": false, ":now": joinedAt } } },
         {
           Put: {
             TableName: table,
@@ -465,7 +507,7 @@ async function joinMatch(userId, body, mark, requestId) {
             ConditionExpression: "attribute_not_exists(pk)",
           },
         },
-        outboxPut(match.id, body.operationId, "match.joined", [match.hostUserId, userId], joinedAt),
+        outboxPut(match.id, body.operationId, "match.joined", [match.hostUserId, ...nextGuests], joinedAt),
         operationPut(userId, body.operationId, mark, 200, payload),
       ],
     })
@@ -514,9 +556,18 @@ async function heartbeatMatch(userId, match, body, requestId) {
   return response(200, publicMatch(next, userId));
 }
 
-async function markReady(userId, match, operationId, mark, requestId) {
+/**
+ * Marca o jogador como pronto (conectado à malha WebRTC). A largada só acontece
+ * quando o anfitrião pede `start`: convidados sem presença recente saem da sala e
+ * todos os restantes (2 a 4) precisam estar prontos e conectados.
+ */
+async function markReady(userId, match, body, mark, requestId) {
   if (match.state !== "lobby" || match.lobbyExpiresAt <= nowIso()) {
     return fail(409, "MATCH_CLOSED", "A partida não está aguardando largada.", requestId);
+  }
+  const startRequested = body.start === true;
+  if (startRequested && userId !== match.hostUserId) {
+    return fail(403, "NOT_HOST", "Só o anfitrião inicia a corrida.", requestId);
   }
   const readyAt = nowIso();
   const presence = {
@@ -524,19 +575,26 @@ async function markReady(userId, match, operationId, mark, requestId) {
     [userId]: { lastSeenAt: readyAt, connected: true },
   };
   const ready = { ...(match.ready || {}), [userId]: true };
-  const both = Boolean(match.guestUserId)
-    && ready[match.hostUserId]
-    && ready[match.guestUserId]
-    && presence[match.hostUserId]?.connected
-    && presence[match.guestUserId]?.connected
-    && presenceFresh({ ...match, presence }, match.hostUserId)
-    && presenceFresh({ ...match, presence }, match.guestUserId);
+  let guests = guestIds(match);
+  let dropped = [];
+  if (startRequested) {
+    const view = { ...match, presence };
+    const nowMs = Date.parse(readyAt);
+    dropped = guests.filter((id) => !presenceFresh(view, id, nowMs));
+    guests = guests.filter((id) => !dropped.includes(id));
+    const racers = [match.hostUserId, ...guests];
+    const allSet = racers.every((id) => ready[id] && presence[id]?.connected);
+    if (racers.length < MIN_PARTICIPANTS || !allSet) {
+      return fail(409, "MATCH_NOT_READY", "Nem todos os jogadores da sala estão prontos.", requestId);
+    }
+  }
   const next = {
     ...match,
     presence,
     ready,
-    state: both ? "running" : "lobby",
-    startedAt: both ? readyAt : match.startedAt,
+    guestUserIds: guests,
+    state: startRequested ? "running" : "lobby",
+    startedAt: startRequested ? readyAt : match.startedAt,
     revision: match.revision + 1,
   };
   const payload = publicMatch(next, userId);
@@ -545,31 +603,34 @@ async function markReady(userId, match, operationId, mark, requestId) {
       Update: {
         TableName: table,
         Key: { pk: match.pk, sk: "META" },
-        UpdateExpression: "SET ready = :ready, presence = :presence, #state = :state, startedAt = :startedAt, revision = revision + :one",
+        UpdateExpression: "SET ready = :ready, presence = :presence, guestUserIds = :guests, #state = :state, startedAt = :startedAt, revision = revision + :one REMOVE guestUserId",
         ConditionExpression: "#state = :lobby AND revision = :revision AND lobbyExpiresAt > :now",
         ExpressionAttributeNames: { "#state": "state" },
         ExpressionAttributeValues: {
           ":ready": ready,
           ":presence": presence,
+          ":guests": guests,
           ":state": next.state,
           ":startedAt": next.startedAt || null,
           ":one": 1,
           ":lobby": "lobby",
           ":revision": match.revision,
-          ":now": nowIso(),
+          ":now": readyAt,
         },
       },
     },
+    ...dropped.map((id) => releaseActive(id, match.id)),
     outboxPut(
       match.id,
-      operationId,
-      both ? "match.started" : "match.ready",
-      [match.hostUserId, match.guestUserId],
+      body.operationId,
+      startRequested ? "match.started" : "match.ready",
+      participantIds(next),
       readyAt,
+      dropped.length ? { droppedUserIds: dropped } : {},
     ),
-    operationPut(userId, operationId, mark, 200, payload),
+    operationPut(userId, body.operationId, mark, 200, payload),
   ];
-  if (both) {
+  if (startRequested) {
     items.push({
       Update: {
         TableName: table,
@@ -584,24 +645,107 @@ async function markReady(userId, match, operationId, mark, requestId) {
   return response(200, payload);
 }
 
-async function leaveMatch(userId, match, operationId, mark, requestId) {
+/** Convidado saindo do lobby: só ele deixa a sala, que continua aberta para os demais. */
+async function leaveLobbyAsGuest(userId, match, opId, mark) {
+  const leftAt = nowIso();
+  const guests = guestIds(match).filter((id) => id !== userId);
+  const ready = { ...(match.ready || {}) };
+  const presence = { ...(match.presence || {}) };
+  delete ready[userId];
+  delete presence[userId];
+  const next = { ...match, guestUserId: null, guestUserIds: guests, ready, presence, revision: match.revision + 1 };
+  const payload = publicMatch(next, userId);
+  await db.send(new TransactWriteCommand({ TransactItems: [
+    {
+      Update: {
+        TableName: table,
+        Key: { pk: match.pk, sk: "META" },
+        UpdateExpression: "SET guestUserIds = :guests, ready = :ready, presence = :presence, revision = revision + :one REMOVE guestUserId",
+        ConditionExpression: "#state = :lobby AND revision = :revision",
+        ExpressionAttributeNames: { "#state": "state" },
+        ExpressionAttributeValues: {
+          ":guests": guests, ":ready": ready, ":presence": presence,
+          ":one": 1, ":lobby": "lobby", ":revision": match.revision,
+        },
+      },
+    },
+    releaseActive(userId, match.id),
+    {
+      // Uma vaga abriu: o convite volta a valer (até a validade original).
+      Update: {
+        TableName: table,
+        Key: { pk: `INVITE#${hashCode(match.inviteCode)}`, sk: "META" },
+        UpdateExpression: "SET consumed = :no",
+        ConditionExpression: "attribute_exists(pk)",
+        ExpressionAttributeValues: { ":no": false },
+      },
+    },
+    outboxPut(match.id, opId, "match.left", [match.hostUserId, ...guests, userId], leftAt, { userId }),
+    operationPut(userId, opId, mark, 200, payload),
+  ] }));
+  return response(200, payload);
+}
+
+/**
+ * Saída durante corrida com 3 ou 4 jogadores: quem sai vira DNF registrado pelo
+ * servidor e a corrida segue. Se era a última submissão pendente, a partida fecha.
+ */
+async function departRace(userId, match, opId, mark) {
+  const leftAt = nowIso();
+  const departed = [...new Set([...departedIds(match), userId])];
+  const submissions = { ...(match.submissions || {}) };
+  if (!submissions[userId]) {
+    submissions[userId] = { result: { rawTimeMs: null, credits: 0, dnf: true }, departed: true, submittedAt: leftAt };
+  }
+  const view = { ...match, departedUserIds: departed };
+  if (participantIds(match).every((id) => submissions[id])) {
+    return finishWithSubmissions(userId, view, submissions, opId, mark, [releaseActive(userId, match.id)]);
+  }
+  const next = { ...view, submissions, resultStatus: "pending", revision: match.revision + 1 };
+  const payload = publicMatch(next, userId);
+  await db.send(new TransactWriteCommand({ TransactItems: [
+    {
+      Update: {
+        TableName: table,
+        Key: { pk: match.pk, sk: "META" },
+        UpdateExpression: "SET departedUserIds = :departed, submissions = :submissions, resultStatus = :pending, revision = revision + :one",
+        ConditionExpression: "#state = :running AND revision = :revision",
+        ExpressionAttributeNames: { "#state": "state" },
+        ExpressionAttributeValues: {
+          ":departed": departed, ":submissions": submissions, ":pending": "pending",
+          ":one": 1, ":running": "running", ":revision": match.revision,
+        },
+      },
+    },
+    releaseActive(userId, match.id),
+    outboxPut(match.id, opId, "match.left", participantIds(match), leftAt, { userId }),
+    operationPut(userId, opId, mark, 200, payload),
+  ] }));
+  return response(200, payload);
+}
+
+async function leaveMatch(userId, match, opId, mark, requestId) {
   if (match.state !== "lobby" && match.state !== "running") {
     return fail(409, "MATCH_CLOSED", "A partida já foi encerrada.", requestId);
   }
+  const participants = participantIds(match);
+  if (match.state === "lobby" && userId !== match.hostUserId) return leaveLobbyAsGuest(userId, match, opId, mark);
+  if (match.state === "running" && participants.length > 2) return departRace(userId, match, opId, mark);
+
+  // Anfitrião saindo do lobby fecha a sala; no 1v1 em corrida o outro vence,
+  // exceto na largada (contagem regressiva), que só cancela.
   const beforeStart = match.state === "lobby";
+  const cancelled = beforeStart || earlyAbandon(match);
   const finishedAt = nowIso();
-  const result = beforeStart
+  const result = cancelled
     ? null
-    : {
-      winnerUserId: match.hostUserId === userId ? match.guestUserId : match.hostUserId,
-      reason: "abandon",
-      finishedAt,
-    };
-  const nextState = beforeStart ? "cancelled" : "finished";
-  const resultStatus = beforeStart ? "cancelled" : "confirmed";
+    : { winnerUserId: participants.find((id) => id !== userId) || null, reason: "abandon", finishedAt };
+  const nextState = cancelled ? "cancelled" : "finished";
+  const resultStatus = cancelled ? "cancelled" : "confirmed";
   const payload = publicMatch({
     ...match, state: nextState, result, resultStatus, revision: match.revision + 1,
   }, userId);
+  const holders = participants.filter((id) => !departedIds(match).includes(id));
   const items = [
     {
       Update: {
@@ -621,14 +765,7 @@ async function leaveMatch(userId, match, operationId, mark, requestId) {
         },
       },
     },
-    {
-      Delete: {
-        TableName: table,
-        Key: { pk: `USER#${match.hostUserId}`, sk: "ACTIVE" },
-        ConditionExpression: "matchId = :id",
-        ExpressionAttributeValues: { ":id": match.id },
-      },
-    },
+    ...holders.map((participant) => releaseActive(participant, match.id)),
     {
       Update: {
         TableName: table,
@@ -640,26 +777,16 @@ async function leaveMatch(userId, match, operationId, mark, requestId) {
     },
     outboxPut(
       match.id,
-      operationId,
-      beforeStart ? "match.cancelled" : "match.finished",
-      [match.hostUserId, match.guestUserId],
+      opId,
+      cancelled ? "match.cancelled" : "match.finished",
+      participants,
       finishedAt,
-      { winnerUserId: result?.winnerUserId || null, reason: result?.reason || "cancelled" },
+      { winnerUserId: result?.winnerUserId || null, reason: result?.reason || (beforeStart ? "cancelled" : "early-abandon") },
     ),
-    operationPut(userId, operationId, mark, 200, payload),
+    operationPut(userId, opId, mark, 200, payload),
   ];
-  if (match.guestUserId) {
-    items.push({
-      Delete: {
-        TableName: table,
-        Key: { pk: `USER#${match.guestUserId}`, sk: "ACTIVE" },
-        ConditionExpression: "matchId = :id",
-        ExpressionAttributeValues: { ":id": match.id },
-      },
-    });
-  }
-  if (!beforeStart) {
-    for (const participant of [match.hostUserId, match.guestUserId].filter(Boolean)) {
+  if (!cancelled) {
+    for (const participant of participants) {
       items.push({
         Put: {
           TableName: table,
@@ -678,85 +805,105 @@ async function leaveMatch(userId, match, operationId, mark, requestId) {
   }
   await db.send(new TransactWriteCommand({ TransactItems: items }));
   return response(200, payload);
-};
+}
 
-async function recoverMatch(userId, match, operationId, mark, requestId) {
+async function recoverMatch(userId, match, opId, mark, requestId) {
   if (match.state !== "lobby" && match.state !== "running") {
     return response(200, publicMatch(match, userId));
   }
-  const opponentId = participantIds(match).find((id) => id !== userId);
-  if (opponentId && presenceFresh(match, opponentId)) {
-    return fail(409, "MATCH_ACTIVE", "O outro participante ainda possui presença válida.", requestId);
+  const others = participantIds(match).filter((id) => id !== userId);
+  if (others.some((id) => presenceFresh(match, id))) {
+    return fail(409, "MATCH_ACTIVE", "Outro participante ainda possui presença válida.", requestId);
   }
   if (match.state === "lobby") {
-    return leaveMatch(userId, match, operationId, mark, requestId);
+    return leaveMatch(userId, match, opId, mark, requestId);
   }
-  if (!opponentId || !awardDisconnectAllowed(match, userId)) {
-    return fail(409, "MATCH_ACTIVE", "O outro participante ainda possui presença válida.", requestId);
+  if (!others.length || !awardDisconnectAllowed(match, userId)) {
+    return fail(409, "MATCH_ACTIVE", "Outro participante ainda possui presença válida.", requestId);
+  }
+  // Quem terminou antes de sumir já está no placar: a classificação sai pelo finish.
+  if (others.some((id) => match.submissions?.[id] && !match.submissions[id].departed)) {
+    return fail(409, "MATCH_ACTIVE", "Há resultados enviados aguardando a sua confirmação.", requestId);
   }
 
   const finishedAt = nowIso();
-  const result = { winnerUserId: userId, reason: "abandon", finishedAt, rawTimeMs: null };
+  const cancelled = earlyAbandon(match);
+  const result = cancelled ? null : { winnerUserId: userId, reason: "abandon", finishedAt, rawTimeMs: null };
+  const resultStatus = cancelled ? "cancelled" : "confirmed";
   const next = {
     ...match,
-    state: "finished",
+    state: cancelled ? "cancelled" : "finished",
     result,
-    resultStatus: "confirmed",
+    resultStatus,
     revision: match.revision + 1,
   };
   const payload = publicMatch(next, userId);
-  const participants = participantIds(match);
+  const absentOthers = others.filter((id) => !departedIds(match).includes(id));
+  const names = { "#state": "state", "#result": "result" };
+  const cutoffConditions = absentOthers.map((id, index) => {
+    names[`#other${index}`] = id;
+    return `presence.#other${index}.lastSeenAt < :cutoff`;
+  });
+  const holders = participantIds(match).filter((id) => !departedIds(match).includes(id));
   await db.send(new TransactWriteCommand({ TransactItems: [
     {
       Update: {
         TableName: table,
         Key: { pk: match.pk, sk: "META" },
-        UpdateExpression: "SET #state = :finished, #result = :result, resultStatus = :confirmed, finishedAt = :at, revision = revision + :one",
-        ConditionExpression: "#state = :running AND revision = :revision AND presence.#opponent.lastSeenAt < :cutoff",
-        ExpressionAttributeNames: { "#state": "state", "#result": "result", "#opponent": opponentId },
+        UpdateExpression: "SET #state = :next, #result = :result, resultStatus = :status, finishedAt = :at, revision = revision + :one",
+        ConditionExpression: ["#state = :running AND revision = :revision", ...cutoffConditions].join(" AND "),
+        ExpressionAttributeNames: names,
         ExpressionAttributeValues: {
-          ":finished": "finished", ":running": "running", ":result": result,
-          ":confirmed": "confirmed", ":at": finishedAt, ":one": 1,
+          ":next": next.state, ":running": "running", ":result": result,
+          ":status": resultStatus, ":at": finishedAt, ":one": 1,
           ":revision": match.revision,
           ":cutoff": new Date(Date.now() - PRESENCE_LEASE_MS).toISOString(),
         },
       },
     },
-    ...participants.map((participant) => ({
-      Delete: { TableName: table, Key: { pk: `USER#${participant}`, sk: "ACTIVE" } },
-    })),
-    ...participants.map((participant) => ({
-      Put: {
-        TableName: table,
-        Item: {
-          pk: `USER#${participant}`, sk: `RESULT#${finishedAt}#${match.id}`,
-          matchId: match.id, at: finishedAt, result, resultStatus: "confirmed",
-        },
-        ConditionExpression: "attribute_not_exists(pk)",
-      },
-    })),
-    outboxPut(match.id, operationId, "match.finished", participants, finishedAt, {
-      winnerUserId: userId, reason: "abandon",
-    }),
-    operationPut(userId, operationId, mark, 200, payload),
+    ...(cancelled
+      ? [
+        ...holders.map((participant) => ({
+          Delete: { TableName: table, Key: { pk: `USER#${participant}`, sk: "ACTIVE" } },
+        })),
+        outboxPut(match.id, opId, "match.cancelled", participantIds(match), finishedAt, { reason: "early-abandon" }),
+      ]
+      : closingItems(match, result, resultStatus, finishedAt, opId, { winnerUserId: userId, reason: "abandon" })),
+    operationPut(userId, opId, mark, 200, payload),
   ] }));
   return response(200, payload);
 }
 
-async function awardDisconnect(userId, match, operationId, mark, requestId) {
-  return recoverMatch(userId, match, operationId, mark, requestId);
+async function awardDisconnect(userId, match, opId, mark, requestId) {
+  return recoverMatch(userId, match, opId, mark, requestId);
+}
+
+/** Observações do jogador sobre cada rival; aceita o `observedOpponent` dos clientes 1v1. */
+function readObservations(body, others) {
+  const raw = body.observed && typeof body.observed === "object" && !Array.isArray(body.observed)
+    ? body.observed
+    : others.length === 1 && body.observedOpponent ? { [others[0]]: body.observedOpponent } : null;
+  if (!raw || Object.keys(raw).some((id) => !others.includes(id))) return null;
+  const observed = {};
+  for (const id of others) {
+    const value = normalizeParticipant(raw[id]);
+    if (!value) return null;
+    observed[id] = value;
+  }
+  return observed;
 }
 
 async function finishMatch(userId, match, body, mark, requestId) {
   if (body.disconnect === true) return awardDisconnect(userId, match, body.operationId, mark, requestId);
   if (match.state === "finished") return response(200, publicMatch(match, userId));
-  if (match.state !== "running" || !match.guestUserId) {
+  const participants = participantIds(match);
+  if (match.state !== "running" || participants.length < MIN_PARTICIPANTS || departedIds(match).includes(userId)) {
     return fail(409, "MATCH_CLOSED", "A partida não está em andamento.", requestId);
   }
   const ownResult = normalizeParticipant(body.result);
-  const observedOpponent = normalizeParticipant(body.observedOpponent);
-  if (!ownResult || !observedOpponent) {
-    return fail(422, "INVALID_RESULT", "Resultado próprio ou confirmação do adversário inválido.", requestId);
+  const observed = readObservations(body, participants.filter((id) => id !== userId));
+  if (!ownResult || !observed) {
+    return fail(422, "INVALID_RESULT", "Resultado próprio ou confirmação dos adversários inválido.", requestId);
   }
   const serverElapsedMs = Date.now() - Date.parse(match.startedAt || "");
   if (!ownResult.dnf && (!Number.isFinite(serverElapsedMs) || ownResult.rawTimeMs > serverElapsedMs + 2_500)) {
@@ -768,41 +915,42 @@ async function finishMatch(userId, match, body, mark, requestId) {
   const submittedAt = nowIso();
   const submissions = {
     ...(match.submissions || {}),
-    [userId]: { result: ownResult, observedOpponent, submittedAt },
+    [userId]: { result: ownResult, observed, submittedAt },
   };
-  const participants = participantIds(match);
   const complete = participants.every((participant) => submissions[participant]);
-  if (!complete) {
-    const next = { ...match, submissions, resultStatus: "pending", revision: match.revision + 1 };
-    const payload = publicMatch(next, userId);
-    await db.send(new TransactWriteCommand({ TransactItems: [
-      {
-        Update: {
-          TableName: table,
-          Key: { pk: match.pk, sk: "META" },
-          UpdateExpression: "SET submissions = :submissions, resultStatus = :pending, revision = revision + :one",
-          ConditionExpression: "#state = :running AND revision = :revision",
-          ExpressionAttributeNames: { "#state": "state" },
-          ExpressionAttributeValues: {
-            ":submissions": submissions, ":pending": "pending", ":one": 1,
-            ":running": "running", ":revision": match.revision,
-          },
+  if (complete) return finishWithSubmissions(userId, match, submissions, body.operationId, mark);
+
+  const next = { ...match, submissions, resultStatus: "pending", revision: match.revision + 1 };
+  const payload = publicMatch(next, userId);
+  await db.send(new TransactWriteCommand({ TransactItems: [
+    {
+      Update: {
+        TableName: table,
+        Key: { pk: match.pk, sk: "META" },
+        UpdateExpression: "SET submissions = :submissions, resultStatus = :pending, revision = revision + :one",
+        ConditionExpression: "#state = :running AND revision = :revision",
+        ExpressionAttributeNames: { "#state": "state" },
+        ExpressionAttributeValues: {
+          ":submissions": submissions, ":pending": "pending", ":one": 1,
+          ":running": "running", ":revision": match.revision,
         },
       },
-      operationPut(userId, body.operationId, mark, 200, payload),
-    ] }));
-    return response(200, payload);
-  }
+    },
+    operationPut(userId, body.operationId, mark, 200, payload),
+  ] }));
+  return response(200, payload);
+}
 
-  const confirmed = submissionsAgree(submissions, participants);
+/** Todas as submissões chegaram: confirma por consenso ou marca a disputa. */
+async function finishWithSubmissions(userId, match, submissions, opId, mark, extraItems = []) {
+  const participants = participantIds(match);
+  const { agreed, results } = resolveStandings(submissions, participants);
   const finishedAt = nowIso();
-  const calculated = confirmed
-    ? buildRaceResult(Object.fromEntries(participants.map((id) => [id, submissions[id].result])), participants, finishedAt)
-    : null;
-  const result = confirmed
-    ? calculated.result
-    : { winnerUserId: null, reason: "disputed", finishedAt };
+  const calculated = agreed ? buildRaceResult(results, participants, finishedAt) : null;
+  const confirmed = Boolean(calculated?.result);
+  const result = confirmed ? calculated.result : { winnerUserId: null, reason: "disputed", finishedAt };
   const resultStatus = confirmed ? "confirmed" : "disputed";
+  const departed = departedIds(match);
   const next = {
     ...match, submissions, state: "finished", result, resultStatus, revision: match.revision + 1,
   };
@@ -812,33 +960,21 @@ async function finishMatch(userId, match, body, mark, requestId) {
       Update: {
         TableName: table,
         Key: { pk: match.pk, sk: "META" },
-        UpdateExpression: "SET submissions = :submissions, #state = :finished, #result = :result, resultStatus = :resultStatus, finishedAt = :at, revision = revision + :one",
+        UpdateExpression: "SET submissions = :submissions, departedUserIds = :departed, #state = :finished, #result = :result, resultStatus = :resultStatus, finishedAt = :at, revision = revision + :one",
         ConditionExpression: "#state = :running AND revision = :revision",
         ExpressionAttributeNames: { "#state": "state", "#result": "result" },
         ExpressionAttributeValues: {
-          ":submissions": submissions, ":finished": "finished", ":running": "running",
+          ":submissions": submissions, ":departed": departed, ":finished": "finished", ":running": "running",
           ":result": result, ":resultStatus": resultStatus, ":at": finishedAt,
           ":one": 1, ":revision": match.revision,
         },
       },
     },
-    ...participants.map((participant) => ({
-      Delete: { TableName: table, Key: { pk: `USER#${participant}`, sk: "ACTIVE" } },
-    })),
-    ...participants.map((participant) => ({
-      Put: {
-        TableName: table,
-        Item: {
-          pk: `USER#${participant}`, sk: `RESULT#${finishedAt}#${match.id}`,
-          matchId: match.id, at: finishedAt, result, resultStatus,
-        },
-        ConditionExpression: "attribute_not_exists(pk)",
-      },
-    })),
-    outboxPut(match.id, body.operationId, "match.finished", participants, finishedAt, {
+    ...closingItems(match, result, resultStatus, finishedAt, opId, {
       winnerUserId: result.winnerUserId, reason: result.reason, resultStatus,
     }),
-    operationPut(userId, body.operationId, mark, 200, payload),
+    operationPut(userId, opId, mark, 200, payload),
+    ...extraItems,
   ] }));
   return response(200, payload);
 }
