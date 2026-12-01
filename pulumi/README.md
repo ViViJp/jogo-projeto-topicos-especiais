@@ -67,7 +67,7 @@ curl -sS "$HTTP_API/auth/google/start"
 
 A primeira resposta é 401 do API Gateway, porque a rota agora tem authorizer. A segunda traz `NOT_READY`, até existirem `googleClientId` e o segredo `googleClientSecret` nesta stack. Sem esses dois valores o login Google não é criado e nenhuma senha é aceita.
 
-Produção segue em quatro passos. Antes do primeiro, confirme no DNS de `negoci.online` que o subdomínio `flesh-to-chrome.negoci.online` pode ser delegado para a zona criada pela stack. O arquivo `Pulumi.prod.yaml` começa com `publishDomain: false`.
+Produção segue em quatro passos. Antes do primeiro, confirme no DNS de `negoci.online` que o subdomínio `flesh-to-chrome.negoci.online` pode ser delegado para a zona criada pela stack. O arquivo `Pulumi.prod.yaml` começou com `publishDomain: false` e passou a `true` depois da delegação.
 
 ```bash
 pulumi stack select prod --create
