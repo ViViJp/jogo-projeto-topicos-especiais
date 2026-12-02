@@ -30,6 +30,12 @@ const communications = require("./comunicacoes");
 const auditoria = require("./auditoria");
 Module._load = originalLoad;
 
+// Datas relativas ao relógio real: avisos vencem 30 dias depois de createdAt e comparam com o relógio real.
+const DAY_MS = 24 * 60 * 60 * 1000;
+const REAL_NOW = Date.now();
+const FAR_ISO = new Date(REAL_NOW + 365 * DAY_MS).toISOString();
+const recent = (days, hours = 0) => new Date(REAL_NOW - days * DAY_MS + hours * 3_600_000);
+
 let fakeNow = 0;
 communications.__test.setClock(() => fakeNow);
 
@@ -171,8 +177,8 @@ function preferences(revision, changes = {}) {
       target: "game",
       createdAt,
       readAt: null,
-      expiresAt: "2026-12-31T00:00:00.000Z",
-      ttl: Math.floor(Date.parse("2026-12-31T00:00:00.000Z") / 1000),
+      expiresAt: FAR_ISO,
+      ttl: Math.floor(Date.parse(FAR_ISO) / 1000),
     };
     notes.push({ ...item, sk: `NOTE#${id}`, feedSk });
     notes.push({ ...item, sk: feedSk });
@@ -280,7 +286,7 @@ function preferences(revision, changes = {}) {
     target: "game",
     createdAt: "2026-11-20T00:00:00.000Z",
     readAt: null,
-    expiresAt: "2026-12-31T00:00:00.000Z",
+    expiresAt: FAR_ISO,
   }]);
   communications.__test.setClients(orphanDb, { send: async () => ({}) });
   const healed = JSON.parse((await communications.handler(http("GET", "/me/notifications"))).body);
@@ -292,12 +298,12 @@ function preferences(revision, changes = {}) {
   failed.failTransactions = 1;
   communications.__test.setClients(failed, { send: async () => ({}) });
   await assert.rejects(
-    () => communications.__test.putNote("player-1", "boom", "campaign", "game", new Date("2026-11-02T00:00:00.000Z")),
+    () => communications.__test.putNote("player-1", "boom", "campaign", "game", recent(2)),
     (error) => error.name === "NoteMissing",
   );
   assert.equal(failed.items.length, 0, "falha na transação não deixa aviso pela metade");
-  await communications.__test.putNote("player-1", "boom", "campaign", "game", new Date("2026-11-02T00:00:00.000Z"));
-  await communications.__test.putNote("player-1", "boom", "campaign", "game", new Date("2026-11-02T00:00:00.000Z"));
+  await communications.__test.putNote("player-1", "boom", "campaign", "game", recent(2));
+  await communications.__test.putNote("player-1", "boom", "campaign", "game", recent(2));
   assert.equal(failed.items.filter((item) => item.sk.startsWith("NOTE#")).length, 1);
   assert.equal(failed.items.filter((item) => item.sk.startsWith("FEED#")).length, 1);
 
@@ -311,7 +317,7 @@ function preferences(revision, changes = {}) {
       target: "game",
       createdAt: `2026-10-${String(index + 1).padStart(2, "0")}T00:00:00.000Z`,
       readAt: null,
-      expiresAt: "2026-12-31T00:00:00.000Z",
+      expiresAt: FAR_ISO,
     });
   }
   legacy.push({
@@ -322,7 +328,7 @@ function preferences(revision, changes = {}) {
     target: "game",
     createdAt: "2026-11-26T00:00:00.000Z",
     readAt: null,
-    expiresAt: "2026-12-31T00:00:00.000Z",
+    expiresAt: FAR_ISO,
   });
   const legacyDb = new PageDb(legacy);
   communications.__test.setClients(legacyDb, { send: async () => ({}) });
@@ -374,7 +380,7 @@ function preferences(revision, changes = {}) {
 
   const freshDb = new PageDb([]);
   communications.__test.setClients(freshDb, { send: async () => ({}) });
-  await communications.__test.putNote("player-1", "fresh", "match", "game", new Date("2026-11-30T12:00:00.000Z"));
+  await communications.__test.putNote("player-1", "fresh", "match", "game", recent(1));
   freshDb.eventualMisses = 1;
   const freshMarked = await communications.handler(http("PATCH", "/me/notifications/fresh", { read: true }));
   assert.equal(freshMarked.statusCode, 200);
@@ -401,7 +407,7 @@ function preferences(revision, changes = {}) {
       target: "game",
       createdAt: new Date(Date.UTC(2026, 0, 1) + index * 60 * 60 * 1000).toISOString(),
       readAt: null,
-      expiresAt: "2027-12-31T00:00:00.000Z",
+      expiresAt: FAR_ISO,
     });
   }
   const manyDb = new PageDb(many);
@@ -449,7 +455,7 @@ function preferences(revision, changes = {}) {
       target: "game",
       createdAt: new Date(Date.UTC(2026, 5, 1) + index * 3_600_000).toISOString(),
       readAt: null,
-      expiresAt: "2027-12-31T00:00:00.000Z",
+      expiresAt: FAR_ISO,
     });
   }
   const costDb = new PageDb(cost);
@@ -469,7 +475,7 @@ function preferences(revision, changes = {}) {
       target: "game",
       createdAt: new Date(Date.UTC(2026, 6, 1) + index * 3_600_000).toISOString(),
       readAt: null,
-      expiresAt: "2027-12-31T00:00:00.000Z",
+      expiresAt: FAR_ISO,
     });
   }
   const slowDb = new PageDb(slow);
@@ -517,7 +523,7 @@ function preferences(revision, changes = {}) {
   const modern = new PageDb([]);
   communications.__test.setClients(modern, { send: async () => ({}) });
   for (let index = 0; index < 15; index += 1) {
-    await communications.__test.putNote("player-1", `modern-${index}`, "campaign", "game", new Date(Date.UTC(2026, 10, 1, index)));
+    await communications.__test.putNote("player-1", `modern-${index}`, "campaign", "game", recent(2, index));
   }
   modern.ops = 0;
   const modernPage = JSON.parse((await communications.handler(http("GET", "/me/notifications"))).body);

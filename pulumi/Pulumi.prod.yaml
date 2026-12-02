@@ -1,3 +1,4 @@
 config:
   aws:region: sa-east-1
-  flesh-to-chrome:publishDomain: false
+  flesh-to-chrome:publishDomain: true
+  flesh-to-chrome:hostedZoneId: Z062931913924YGP6UCW7

@@ -67,7 +67,7 @@ curl -sS "$HTTP_API/auth/google/start"
 
 A primeira resposta é 401 do API Gateway, porque a rota agora tem authorizer. A segunda traz `NOT_READY`, até existirem `googleClientId` e o segredo `googleClientSecret` nesta stack. Sem esses dois valores o login Google não é criado e nenhuma senha é aceita.
 
-Produção segue em quatro passos. Antes do primeiro, confirme no DNS de `negoci.online` que o subdomínio `flesh-to-chrome.negoci.online` pode ser delegado para a zona criada pela stack. O arquivo `Pulumi.prod.yaml` começa com `publishDomain: false`.
+Produção segue em quatro passos. Antes do primeiro, confirme no DNS de `negoci.online` que o subdomínio `flesh-to-chrome.negoci.online` pode ser delegado para a zona criada pela stack. O arquivo `Pulumi.prod.yaml` começou com `publishDomain: false` e passou a `true` depois da delegação.
 
 ```bash
 pulumi stack select prod --create
@@ -107,12 +107,35 @@ Para o e-mail na dev, use um endereço que você possa abrir e confirme o pedido
 pulumi config set flesh-to-chrome:sesFromEmail seu-email@exemplo.com
 ```
 
+## Integração e deploy contínuos
+
+Dois workflows em `.github/workflows`:
+
+- `ISN` (`isn-ci.yaml`): em todo pull request e em push na `main`, roda `npm ci`, `npm test` e `npm run build`.
+- `ISN deploy` (`isn-deploy.yaml`): publica a stack `dev` sozinho depois que o `ISN` passa num push na `main`. Ele usa o commit que o CI validou (`head_sha`). Se o CI falhar, nada é publicado. Só há uma publicação por stack por vez, e um `apply` em andamento nunca é cancelado.
+
+Cada publicação tem dois jobs. O `preview` só lê o estado e mostra o plano no resumo da execução. O `apply` roda `pulumi up` e depois confere `GET /me` sem token (401) e o frontend (200). O `apply` é um job separado para poder usar as proteções do ambiente do GitHub.
+
+O preview roda por `pulumi/preview.sh`, com `bash -eo pipefail`. Falha do Pulumi, saída que não seja um plano em JSON ou erro do `jq` derrubam o job, e o `apply` só roda se `needs.preview.result == 'success'`. `node pulumi/check-deploy-workflow.js`, dentro de `npm test`, simula um preview com erro e confere essa dependência sem precisar da AWS.
+
+Consistência entre preview e apply: na prod, o preview grava o digest do plano canônico. Para cada recurso que muda, o hash cobre `op`, `urn`, os valores de entrada antigos e novos (`oldState.inputs` e `newState.inputs`), `diffReasons`, `replaceReasons` e `detailedDiff`, com as chaves em ordem alfabética e os passos ordenados. Mudar o timeout de uma Lambda de 15 para 60 s muda o digest. Depois da aprovação, `pulumi/verify-plan.sh` refaz o preview e o `apply` só segue se o digest for igual. Se algo mudou, o job para e é preciso rodar um preview novo. O resumo e o log mostram só `op`, `urn` e os nomes das propriedades alteradas, nunca valores. O JSON completo fica num arquivo temporário apagado ao sair, e o Pulumi já troca valores secretos por `[secret]`; por isso, a troca de um valor secreto por outro não aparece no digest. Como o digest cobre valores, uma diferença sem relação com a mudança (por exemplo, uma dependência das Lambdas que mudou entre os dois previews, já que o `npm install` do programa não usa lock) bloqueia o apply por precaução, e basta rodar o preview de novo. Não usei `pulumi preview --save-plan` porque o recurso é experimental e o arquivo do plano pode carregar valores secretos, que não devem virar artefato do GitHub. Na dev, que publica sozinha e não tem revisão humana, o `apply` não faz essa conferência.
+
+| Ambiente do GitHub | Job | Proteção |
+| --- | --- | --- |
+| `dev-preview` | preview da dev | nenhuma |
+| `dev` | apply da dev | nenhuma, é automático |
+| `production-preview` | preview da prod | nenhuma |
+| `production` | apply da prod | revisores obrigatórios (configurar em Settings → Environments) |
+
+Promoção da dev para a prod, sempre manual: em Actions, `ISN deploy`, `Run workflow` na `main`, stack `prod`. Primeiro rode sem `apply` e leia o preview. Depois rode de novo com `apply` e a confirmação `publicar-prod`; o job espera a aprovação dos revisores de `production`. A prod só aceita um commit que já foi publicado com sucesso na dev, e o disparo manual roda a suíte e o build outra vez. Não dispare a prod antes da delegação do domínio descrita acima.
+
+Configuração no GitHub, uma vez: o segredo `PULUMI_ACCESS_TOKEN`, a variável `AWS_ROLE_ARN` (role com OIDC, sem chave de acesso no repositório), os quatro ambientes da tabela e os revisores de `production`. A confiança da role precisa aceitar o `sub` dos quatro ambientes.
+
 ## O que esta entrega não publica
 
 - Autoridade de simulação da corrida. O ticket de conexão já sai em `POST /matches/{id}/connection-ticket` e é consumido no `$connect` do WebSocket. A desconexão durante a corrida só vira vitória em `POST /matches/{id}/finish` com `disconnect: true`, depois que o lease de presença do adversário expira. Posição, física e snapshots continuam no WebRTC e condicionados à decisão D04. O `cloud-config.json` publica a URL WSS e um STUN público; credenciais TURN não entram nesse arquivo.
 - Loja e rotas `/me/cosmetics`. O cronograma da loja segue pendente.
 - Feedback técnico SES → SNS → SQS e a reconciliação automática de itens de outbox além da janela do Stream. O transporte principal já usa outbox transacional, DynamoDB Streams, publicador, filas separadas com DLQ e consumidores idempotentes de Auditoria e Comunicações. Itens da outbox permanecem preservados para recuperação operacional.
-- Integração contínua e deploy contínuo. A suíte local cobre contratos de gameplay, narrativa, multiplayer, nuvem, publicação da outbox e consumidores; automação de implantação fica para a entrega seguinte.
 
 ## Cobertura parcial declarada
 

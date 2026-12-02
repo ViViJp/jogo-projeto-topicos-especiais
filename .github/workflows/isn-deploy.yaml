@@ -1,0 +1,275 @@
+name: ISN deploy
+
+# dev: publica sozinho depois que o workflow "ISN" passa num push na main,
+# sempre no commit que o CI validou.
+# prod: só por disparo manual, a partir da main, com o commit já publicado na dev,
+# a confirmação "publicar-prod" e a aprovação do ambiente "production".
+on:
+  workflow_run:
+    workflows: ["ISN"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      stack:
+        description: Stack Pulumi
+        type: choice
+        options:
+          - dev
+          - prod
+        default: dev
+      apply:
+        description: Aplicar depois do preview (prod ainda pede aprovação)
+        type: boolean
+        default: false
+      confirm:
+        description: Para produção com apply, escreva publicar-prod
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+# Uma publicação por stack. A fila espera a atual terminar e nunca cancela um apply em andamento.
+# Execução do CI que falhou (ou que não foi push) cai num grupo próprio, para não tomar a vaga de um deploy válido.
+concurrency:
+  group: ${{ github.event_name == 'workflow_dispatch' && format('isn-deploy-{0}', inputs.stack) || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && 'isn-deploy-dev' || format('isn-skip-{0}', github.run_id)) }}
+  cancel-in-progress: false
+
+# bash com -eo pipefail em todo passo: falha de qualquer comando derruba o job.
+defaults:
+  run:
+    shell: bash
+
+env:
+  STACK: ${{ github.event_name == 'workflow_run' && 'dev' || inputs.stack }}
+  PULUMI_ORG: JPIFSC-org
+  DEPLOY_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+jobs:
+  # Disparo manual não passou pelo CI deste commit, então valida de novo.
+  # No caminho automático o CI já passou, e este job é pulado.
+  validate:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Só publicar a partir da main
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "Publicação só sai da main."
+          exit 1
+
+      - name: Confirmar produção
+        if: inputs.stack == 'prod' && inputs.apply && inputs.confirm != 'publicar-prod'
+        run: |
+          echo "Produção só publica se a confirmação for publicar-prod."
+          exit 1
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.DEPLOY_SHA }}
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Validar antes de publicar
+        run: |
+          npm ci
+          npm test
+          npm run build
+
+  # Só lê o estado e mostra o plano. Não precisa de aprovação.
+  preview:
+    needs: validate
+    # No caminho automático, só segue se o CI passou num push. Falha de teste bloqueia o deploy.
+    if: ${{ !failure() && !cancelled() && (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')) }}
+    runs-on: ubuntu-latest
+    environment: ${{ (github.event_name == 'workflow_run' || inputs.stack == 'dev') && 'dev-preview' || 'production-preview' }}
+    outputs:
+      digest: ${{ steps.preview.outputs.digest }}
+    permissions:
+      id-token: write
+      contents: read
+      deployments: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.DEPLOY_SHA }}
+
+      - name: Produção só com o commit já publicado na dev
+        if: env.STACK == 'prod'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ok="$(gh api "repos/${{ github.repository }}/deployments?environment=dev&sha=$DEPLOY_SHA" --jq '.[].id' | while read -r id; do
+            gh api "repos/${{ github.repository }}/deployments/$id/statuses" --jq '.[0].state'
+          done | grep -c '^success$' || true)"
+          if [ "$ok" -lt 1 ]; then
+            echo "O commit $DEPLOY_SHA ainda não foi publicado com sucesso na dev."
+            exit 1
+          fi
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Instalar dependências do jogo
+        run: npm ci
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Setup Pulumi
+        uses: pulumi/setup-pulumi@v2
+
+      - name: Credencial temporária
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: sa-east-1
+
+      - name: Preview
+        id: preview
+        working-directory: pulumi
+        env:
+          PULUMI_ACCESS_TOKEN: ${{ secrets.PULUMI_ACCESS_TOKEN }}
+        run: |
+          set -euo pipefail
+          python -m venv venv
+          ./venv/bin/pip install -r requirements.txt
+          source venv/bin/activate
+          pulumi stack select "$PULUMI_ORG/flesh-to-chrome/$STACK"
+          name="$(pulumi stack --show-name)"
+          test "${name##*/}" = "$STACK"
+          bash ./preview.sh "$RUNNER_TEMP/preview"
+          {
+            echo "### Preview da stack $STACK"
+            echo "Commit \`$DEPLOY_SHA\`"
+            echo "Digest do plano: \`$(cat "$RUNNER_TEMP/preview/digest.txt")\`"
+            echo '```'
+            cat "$RUNNER_TEMP/preview/steps.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "digest=$(cat "$RUNNER_TEMP/preview/digest.txt")" >> "$GITHUB_OUTPUT"
+
+      # Só recurso, propriedade e hash de cada valor. Serve para apontar o que mudou se o apply da prod parar.
+      - name: Guardar as impressões do plano revisado
+        if: env.STACK == 'prod'
+        uses: actions/upload-artifact@v4
+        with:
+          name: plan-fingerprints
+          path: ${{ runner.temp }}/preview/fingerprints.tsv
+          retention-days: 3
+
+  # Aplica o mesmo commit. A dev roda direto. A prod espera os revisores do ambiente "production".
+  apply:
+    needs: preview
+    # !failure() && !cancelled() é necessário: no caminho automático o job validate é pulado, e sem isso
+    # o GitHub pula o apply junto, mesmo com o preview verde. O preview precisa ter passado de fato.
+    if: ${{ !failure() && !cancelled() && needs.preview.result == 'success' && (github.event_name == 'workflow_run' || inputs.apply) }}
+    runs-on: ubuntu-latest
+    environment: ${{ (github.event_name == 'workflow_run' || inputs.stack == 'dev') && 'dev' || 'production' }}
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: Confirmar produção
+        if: env.STACK == 'prod' && inputs.confirm != 'publicar-prod'
+        run: |
+          echo "Produção só publica se a confirmação for publicar-prod."
+          exit 1
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.DEPLOY_SHA }}
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Instalar dependências do jogo
+        run: npm ci
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Setup Pulumi
+        uses: pulumi/setup-pulumi@v2
+
+      - name: Credencial temporária
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: sa-east-1
+
+      - name: Selecionar a stack
+        working-directory: pulumi
+        env:
+          PULUMI_ACCESS_TOKEN: ${{ secrets.PULUMI_ACCESS_TOKEN }}
+        run: |
+          set -euo pipefail
+          python -m venv venv
+          ./venv/bin/pip install -r requirements.txt
+          source venv/bin/activate
+          pulumi stack select "$PULUMI_ORG/flesh-to-chrome/$STACK"
+          name="$(pulumi stack --show-name)"
+          test "${name##*/}" = "$STACK"
+
+      # Na prod, o plano aplicado tem de ser o que os revisores viram no preview.
+      # Se o plano mudou entre o preview e a aprovação, o job para e pede um novo preview.
+      - name: Baixar as impressões do plano revisado
+        if: env.STACK == 'prod'
+        uses: actions/download-artifact@v4
+        with:
+          name: plan-fingerprints
+          path: ${{ runner.temp }}/reviewed
+
+      - name: Conferir que o plano é o revisado
+        if: env.STACK == 'prod'
+        working-directory: pulumi
+        env:
+          PULUMI_ACCESS_TOKEN: ${{ secrets.PULUMI_ACCESS_TOKEN }}
+          REVIEWED_DIGEST: ${{ needs.preview.outputs.digest }}
+        run: |
+          set -euo pipefail
+          source venv/bin/activate
+          bash ./verify-plan.sh "$REVIEWED_DIGEST" "$RUNNER_TEMP/apply-check" "$RUNNER_TEMP/reviewed/fingerprints.tsv"
+
+      - name: Publicar
+        working-directory: pulumi
+        env:
+          PULUMI_ACCESS_TOKEN: ${{ secrets.PULUMI_ACCESS_TOKEN }}
+        run: |
+          set -euo pipefail
+          source venv/bin/activate
+          pulumi up --yes
+
+      - name: Verificar
+        working-directory: pulumi
+        env:
+          PULUMI_ACCESS_TOKEN: ${{ secrets.PULUMI_ACCESS_TOKEN }}
+        run: |
+          set -euo pipefail
+          source venv/bin/activate
+          api="$(pulumi stack output http_api)"
+          site="$(pulumi stack output frontend)"
+          me="$(curl -s -o /dev/null -w "%{http_code}" "$api/me")"
+          page="$(curl -s -o /dev/null -w "%{http_code}" "https://$site")"
+          echo "GET /me sem token: $me"
+          echo "GET https://$site: $page"
+          test "$me" = "401"
+          test "$page" = "200"

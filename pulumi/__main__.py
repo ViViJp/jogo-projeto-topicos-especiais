@@ -24,12 +24,18 @@ is_prod = stack == "prod"
 
 zone = None
 if is_prod:
+    # Se a zona pública do domínio já existe e está delegada, hostedZoneId a adota em vez de criar outra.
+    # O ID não é segredo. Depois do primeiro apply a stack já tem a zona no estado.
+    existing_zone_id = config.get("hostedZoneId")
     zone = aws.route53.Zone(
         "flesh-to-chrome-zone",
         name=domain,
         # Preserva a identidade do recurso no estado durante a troca de nome lógico.
         opts=pulumi.ResourceOptions(
             aliases=[pulumi.Alias(name="nihil-legere-possum")],
+            import_=existing_zone_id or None,
+            # A zona é delegada no DNS pai. Apagá-la quebra o domínio.
+            protect=True,
         ),
     )
     pulumi.export("nameservers", zone.name_servers)
@@ -642,10 +648,12 @@ def players(api):
             allow_admin_create_user_only=True,
         ),
     )
+    # O Cognito aceita um domínio por pool. Na troca do nome, o domínio antigo sai antes de o novo entrar.
     aws.cognito.UserPoolDomain(
         "players-domain",
         domain=cognito_domain_prefix,
         user_pool_id=pool.id,
+        opts=pulumi.ResourceOptions(delete_before_replace=True),
     )
     google = None
     if google_enabled:
@@ -710,7 +718,8 @@ def prod_mail():
         name=f"_amazonses.{domain}",
         type="TXT",
         ttl=600,
-        records=[identity.verification_token.apply(lambda token: f'"{token}"')],
+        # O provider da AWS já coloca as aspas do TXT; com aspas aqui o Route 53 recusa (""valor"").
+        records=[identity.verification_token],
     )
     for index in range(3):
         token = dkim.dkim_tokens.apply(lambda values, index=index: values[index])
