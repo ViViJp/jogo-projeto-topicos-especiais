@@ -1,3 +1,21 @@
+/**
+ * Desfecho do jogador. Com 3 ou 4 participantes usa a posição do placar do
+ * servidor; no 1v1 segue o vencedor (empate quando não há).
+ */
+function outcomeFor(result, userId) {
+  const standings = Array.isArray(result?.standings) ? result.standings : null;
+  const own = standings?.find((entry) => entry.userId === userId);
+  if (own && standings.length > 2) {
+    if (own.place == null) return "DERROTA";
+    if (own.place === 1) return result.winnerUserId === userId ? "VITÓRIA" : "EMPATE";
+    if (own.place === standings.length) return "DERROTA";
+    return `${own.place}º LUGAR`;
+  }
+  const winner = result?.winnerUserId ?? null;
+  if (winner === null) return "EMPATE";
+  return winner === userId ? "VITÓRIA" : "DERROTA";
+}
+
 function resultPanelCopy(match, userId) {
   const status = match?.resultStatus;
   if (!match || status === "none" || status === "pending") {
@@ -28,8 +46,7 @@ function resultPanelCopy(match, userId) {
       detail: "O servidor não confirmou a vitória local.",
     };
   }
-  const winner = match.result?.winnerUserId ?? null;
-  const outcome = winner === null ? "EMPATE" : winner === userId ? "VITÓRIA" : "DERROTA";
+  const outcome = outcomeFor(match.result, userId);
   const suffix = match.result?.reason === "abandon" ? " — ABANDONO" : "";
   return {
     title: `${outcome}${suffix}`,
@@ -43,10 +60,9 @@ function historyVerdict(item, userId) {
   if (item.result?.reason === "inconclusive" || item.resultStatus === "expired") return "SEM CLASSIFICAÇÃO";
   if (item.resultStatus === "disputed") return "CLASSIFICAÇÃO PENDENTE";
   if (item.result?.reason === "abandon") {
-    return winner === userId ? "VITÓRIA — ABANDONO" : "DERROTA — ABANDONO";
+    return `${winner === userId ? "VITÓRIA" : outcomeFor(item.result, userId)} — ABANDONO`;
   }
-  if (winner === null) return "EMPATE";
-  return winner === userId ? "VITÓRIA" : "DERROTA";
+  return outcomeFor(item.result, userId);
 }
 
 function rematchGate(match) {
@@ -84,4 +100,4 @@ function matchLocation(inviteCode, matchId) {
   return { room: inviteCode || null, match: matchId };
 }
 
-module.exports = { appendHistory, historyVerdict, inviteForMatch, matchLocation, rematchGate, resultPanelCopy };
+module.exports = { appendHistory, historyVerdict, inviteForMatch, matchLocation, outcomeFor, rematchGate, resultPanelCopy };

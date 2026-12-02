@@ -11,6 +11,8 @@ function enqueueResult(queue, job) {
     operationId: job.operationId,
     ownerId: job.ownerId,
     result: job.result || null,
+    observed: job.observed || null,
+    // Jobs 1v1 gravados antes do multiplayer de 2 a 4 continuam reenviáveis.
     observedOpponent: job.observedOpponent || null,
     failures: job.failures || 0,
     sceneClosed: Boolean(job.sceneClosed),
@@ -183,6 +185,7 @@ function migrateStore(parsed) {
           sceneClosed: Boolean(job.sceneClosed),
           rejectedReason: job.rejectedReason || null,
           result: job.result || null,
+          observed: job.observed || null,
           observedOpponent: job.observedOpponent || null,
         });
       }

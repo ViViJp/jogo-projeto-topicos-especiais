@@ -38,7 +38,7 @@ export class MatchResultSync {
     matchId: string;
     operationId: string;
     result?: MatchParticipantResult | null;
-    observedOpponent?: MatchParticipantResult | null;
+    observed?: Record<string, MatchParticipantResult> | null;
   }): void {
     const ownerId = CloudSession.current()?.profile.id;
     if (!ownerId) return;
@@ -155,7 +155,9 @@ export class MatchResultSync {
         : await MatchService.finish(
           job.matchId,
           job.result || { rawTimeMs: null, credits: 0, dnf: true },
-          job.observedOpponent || { rawTimeMs: null, credits: 0, dnf: true },
+          job.observed
+            ? { observed: job.observed }
+            : { observedOpponent: job.observedOpponent || { rawTimeMs: null, credits: 0, dnf: true } },
           job.operationId,
         );
       if (CloudSession.current()?.profile.id !== job.ownerId) return;
@@ -177,8 +179,8 @@ export class MatchResultSync {
       }
       const current = (MatchResultSync.store[job.ownerId] || []).find((item) => item.operationId === job.operationId);
       if (!current || current.status !== "pending") return;
-      const opponentStillPresent = response.status === "conflict" && response.code === "MATCH_ACTIVE";
-      const delay = retryDelay(current.failures, opponentStillPresent);
+      const rivalStillPresent = response.status === "conflict" && response.code === "MATCH_ACTIVE";
+      const delay = retryDelay(current.failures, rivalStillPresent);
       MatchResultSync.replace(
         job.ownerId,
         stampRetry(MatchResultSync.store[job.ownerId] || [], job.operationId, job.ownerId, Date.now() + delay),

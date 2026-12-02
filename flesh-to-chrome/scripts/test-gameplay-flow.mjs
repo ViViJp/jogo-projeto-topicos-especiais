@@ -821,9 +821,9 @@ assert.match(multiplayerScene, /Phaser\.Scenes\.Events\.POST_UPDATE,[\s\S]*?this
   "multiplayer deve atualizar sua apresentação no POST_UPDATE");
 assert.match(multiplayerScene, /this\.events\.off\([\s\S]*?POST_UPDATE,[\s\S]*?this\.updatePresentation/,
   "multiplayer deve remover o listener visual no shutdown");
-assert.doesNotMatch(multiplayerUpdate, /updateCamera\(\)|updateOpponent\(delta\)|backdrop\?\.update/,
+assert.doesNotMatch(multiplayerUpdate, /updateCamera\(\)|updateRival\(rival, delta\)|backdrop\?\.update/,
   "multiplayer não deve atualizar câmera, rival ou fundo antes do pós-física");
-assert.match(multiplayerPresentation, /updateCamera\(\)[\s\S]*?updateOpponent\(delta\)[\s\S]*?backdrop\?\.update/,
+assert.match(multiplayerPresentation, /updateCamera\(\)[\s\S]*?updateRival\(rival, delta\)[\s\S]*?backdrop\?\.update/,
   "multiplayer deve sincronizar câmera, rival e fundo na etapa visual");
 assert.match(gameScene, /memory-fragment-64\.png/,
   "a descida deve carregar o fragmento físico unificado");

@@ -1,10 +1,12 @@
+const { departedIds, participantIds } = require("./lease");
+
 const TICKET_TTL_MS = 2 * 60 * 1000;
 
 function issueDecision(match, userId, now) {
   if (!match || !userId) return { error: "unauthenticated" };
-  const participants = [match.hostUserId, match.guestUserId].filter(Boolean);
-  if (!participants.includes(userId)) return { error: "not-participant" };
+  if (!participantIds(match).includes(userId)) return { error: "not-participant" };
   if (match.state === "finished" || match.state === "cancelled") return { error: "closed" };
+  if (departedIds(match).includes(userId)) return { error: "closed" };
   return { expiresAt: new Date(now + TICKET_TTL_MS).toISOString() };
 }
 

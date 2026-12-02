@@ -65,6 +65,20 @@ assert.equal(protocol.isMultiplayerMessage({ ...validSnapshot, velocityX: Infini
 assert.equal(protocol.isMultiplayerMessage({ ...validSnapshot, credits: -1 }), false);
 assert.equal(protocol.isMultiplayerMessage({ ...validSnapshot, state: "teleporting" }), false);
 
+const prepare = { type: "race-prepare", protocolVersion: version, raceId, sentAt: now };
+assert.equal(protocol.isMultiplayerMessage({ ...prepare, participants: ["alex-A", "alex-B"] }), true);
+assert.equal(
+  protocol.isMultiplayerMessage({ ...prepare, participants: ["alex-A", "alex-B", "alex-C", "alex-D"] }),
+  true,
+);
+assert.equal(protocol.isMultiplayerMessage({ ...prepare, participants: ["alex-A"] }), false);
+assert.equal(
+  protocol.isMultiplayerMessage({ ...prepare, participants: ["a", "b", "c", "d", "e"] }),
+  false,
+);
+assert.equal(protocol.isMultiplayerMessage({ ...prepare, participants: ["alex-A", "alex-A"] }), false);
+assert.equal(protocol.isMultiplayerMessage(prepare), false);
+
 assert.equal(
   protocol.isMultiplayerMessage({
     type: "rematch-offer",
@@ -364,12 +378,16 @@ assert.match(multiplayerSource, /if \(!this\.backendReady\) return;/,
 assert.match(multiplayerSource, /handlePeerConnected[\s\S]*?confirmBackendReady/,
   "prontidão REST só pode ser confirmada depois que o DataChannel abrir");
 assert.match(matchServiceSource, /heartbeat\(matchId: string, connected: boolean\)/);
-assert.match(matchServiceSource, /observedOpponent: MatchParticipantResult/,
-  "cada jogador deve confirmar o resultado recebido do adversário");
-assert.match(matchesSource, /attribute_not_exists\(guestUserId\)/,
-  "duas entradas simultâneas devem disputar uma única condição transacional");
+assert.match(matchServiceSource, /observed: Record<string, MatchParticipantResult>/,
+  "cada jogador deve confirmar o resultado recebido de cada rival");
+assert.match(matchesSource, /revision = :revision AND hostUserId <> :user/,
+  "entradas simultâneas devem disputar a mesma revisão da sala");
+assert.match(matchesSource, /MATCH_FULL/, "a sala recusa o quinto jogador");
+assert.match(matchesSource, /body\.start === true/, "a largada é um pedido explícito do anfitrião");
 assert.match(matchesSource, /async function finishMatch/);
-assert.match(matchesSource, /submissionsAgree/);
+assert.match(matchesSource, /resolveStandings/);
+assert.match(multiplayerSource, /MatchService\.start/, "o anfitrião larga pelo serviço Partidas");
+assert.match(multiplayerSource, /sameParticipants\(/, "a composição da largada precisa bater com a do servidor");
 assert.match(matchesSource, /resultStatus = :pending/);
 assert.match(matchesSource, /async function recoverMatch/);
 assert.match(matchesSource, /RESULT#/,
@@ -379,4 +397,62 @@ assert.match(notificationSceneSource, /this\.ready = false;[\s\S]*?\+\+this\.loa
 assert.match(notificationServiceSource, /const current = CloudSession\.current\(\);[\s\S]*?current\.profile\.id !== session\.profile\.id/,
   "notificações não podem usar o token de outra conta após troca de sessão");
 
-console.log("Multiplayer: protocolo, fila de reconexão e renegociação WebRTC OK.");
+const plain = (value) => JSON.parse(JSON.stringify(value));
+// Placar de 2 a 4 jogadores: independente da ordem de chegada das mensagens.
+const rosterModule = loadTypeScriptModule("src/multiplayer/RaceRoster.ts");
+const { RaceRoster, FINISH_WINDOW_MS } = rosterModule;
+const finishes = { me: { rawTimeMs: 60_000, credits: 0 }, b: { rawTimeMs: 50_000, credits: 2 }, c: { rawTimeMs: 75_000, credits: 4 } };
+const inOrder = new RaceRoster("me", ["b", "c", "d"]);
+const outOfOrder = new RaceRoster("me", ["b", "c", "d"]);
+["b", "me", "c"].forEach((id) => inOrder.recordFinish(id, finishes[id]));
+["c", "me", "b"].forEach((id) => outOfOrder.recordFinish(id, finishes[id]));
+assert.equal(outOfOrder.deadlineAt(1_000), 1_000 + 50_000 + FINISH_WINDOW_MS,
+  "o prazo parte do menor tempo, mesmo que ele chegue por último");
+assert.deepEqual(
+  plain(outOfOrder.standings().map((entry) => [entry.id, entry.place ?? null])),
+  plain(inOrder.standings().map((entry) => [entry.id, entry.place ?? null])),
+  "clientes que receberam em ordens diferentes mostram o mesmo placar",
+);
+assert.equal(outOfOrder.effectiveResult("c"), undefined, "75 s passa do limite de 20 s após os 50 s do primeiro");
+assert.equal(outOfOrder.allSettled(), false, "d ainda corre");
+outOfOrder.markLeft("d");
+assert.equal(outOfOrder.allSettled(), true);
+assert.deepEqual(plain(outOfOrder.standings().map((entry) => entry.id)), ["b", "me", "c", "d"]);
+assert.equal(outOfOrder.verdictFor("me"), "2º LUGAR");
+assert.equal(outOfOrder.verdictFor("b"), "VITÓRIA");
+assert.equal(outOfOrder.verdictFor("c"), "DERROTA — DNF");
+const submitted = outOfOrder.submission();
+assert.deepEqual(plain(submitted.result), { rawTimeMs: 60_000, credits: 0, dnf: false });
+assert.deepEqual(plain(submitted.observed.c), { rawTimeMs: null, credits: 0, dnf: true }, "fora do limite vai ao servidor como DNF");
+assert.deepEqual(plain(Object.keys(submitted.observed)), ["b", "c", "d"]);
+
+const leftAfterFinish = new RaceRoster("me", ["b"]);
+leftAfterFinish.recordFinish("b", { rawTimeMs: 40_000, credits: 0 });
+leftAfterFinish.markLeft("b");
+leftAfterFinish.recordFinish("me", { rawTimeMs: 45_000, credits: 0 });
+assert.equal(leftAfterFinish.standings()[0].id, "b", "quem sai depois de terminar mantém a posição");
+assert.equal(leftAfterFinish.verdictFor("me"), "DERROTA");
+
+const tie = new RaceRoster("me", ["b", "c"]);
+tie.recordFinish("me", { rawTimeMs: 40_000, credits: 2 });
+tie.recordFinish("b", { rawTimeMs: 40_000, credits: 2 });
+tie.markDnf("c");
+assert.equal(tie.verdictFor("me"), "EMPATE");
+tie.expireUnsettled();
+assert.equal(tie.allSettled(), true);
+const lateDnf = new RaceRoster("me", ["b"]);
+lateDnf.markDnf("me");
+lateDnf.recordFinish("me", { rawTimeMs: 40_000, credits: 0 });
+assert.equal(lateDnf.get("me").result, undefined, "DNF declarado não vira chegada depois");
+
+// peer-state: nome exibido e malha WebRTC de quem envia.
+const peerState = { type: "peer-state", protocolVersion: version, ready: true, sentAt: now, name: "Ana", connectedPeers: ["alex-1"] };
+assert.equal(protocol.isMultiplayerMessage(peerState), true);
+assert.equal(protocol.isMultiplayerMessage({ ...peerState, connectedPeers: ["a", "b", "c", "d"] }), false, "no máximo 3 rivais");
+assert.equal(protocol.isMultiplayerMessage({ ...peerState, connectedPeers: ["a", "a"] }), false);
+assert.equal(protocol.isMultiplayerMessage({ ...peerState, name: "x".repeat(25) }), false);
+assert.equal(protocol.isMultiplayerMessage({ ...peerState, name: "linha\nquebrada" }), false);
+assert.equal(protocol.isMultiplayerMessage({ ...peerState, name: "" }), false);
+assert.equal(protocol.isMultiplayerMessage({ ...peerState, connectedPeers: undefined }), false);
+
+console.log("Multiplayer: protocolo, placar de 2 a 4, fila de reconexão e renegociação WebRTC OK.");

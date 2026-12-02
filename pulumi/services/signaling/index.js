@@ -12,7 +12,7 @@ const {
   TransactWriteCommand,
 } = require("@aws-sdk/lib-dynamodb");
 
-const { authorizeIdentity, replacementPlan } = require("./access");
+const { ROOM_SLOTS, authorizeIdentity, replacementPlan } = require("./access");
 
 const db = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const lambda = new LambdaClient({});
@@ -97,12 +97,11 @@ async function register(connectionId, envelope) {
   const expiresAt = nowSeconds + connectionTtlSeconds;
   const roomId = envelope.roomId;
   const peerId = envelope.from;
-  const [slot0, slot1, ownPeer] = await Promise.all([
-    roomRecord(roomId, "SLOT#0"),
-    roomRecord(roomId, "SLOT#1"),
+  const [ownPeer, ...slots] = await Promise.all([
     roomRecord(roomId, `PEER#${peerId}`),
+    ...Array.from({ length: ROOM_SLOTS }, (_, index) => roomRecord(roomId, `SLOT#${index}`)),
   ]);
-  const plan = replacementPlan([slot0, slot1], ownPeer, peerId, nowSeconds);
+  const plan = replacementPlan(slots, ownPeer, peerId, nowSeconds);
   if (!plan) throw Object.assign(new Error("room full or peer duplicated"), { name: "RejectedConnection" });
   const names = { "#ttl": "expiresAt" };
   const values = { ":peer": peerId, ":now": nowSeconds };

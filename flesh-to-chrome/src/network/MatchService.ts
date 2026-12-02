@@ -24,7 +24,15 @@ export interface RemoteMatch {
   rulesVersion: number;
   lobbyExpiresAt: string;
   hostUserId: string;
+  /** Primeiro convidado (compatibilidade com o 1v1). */
   guestUserId: string | null;
+  /** Convidados da sala, até 3. */
+  guestUserIds?: string[];
+  /** Quem saiu da corrida em andamento. */
+  departedUserIds?: string[];
+  /** Sem presença recente no servidor: saem da sala na largada. */
+  absentUserIds?: string[];
+  maxParticipants?: number;
   inviteCode?: string;
   ready: Record<string, boolean>;
   result: MatchResult | null;
@@ -75,6 +83,20 @@ export class MatchService {
     });
   }
 
+  /** Anfitrião: larga com todos os jogadores prontos (2 a 4). */
+  static start(matchId: string, operationId: string): Promise<MatchApiResult<RemoteMatch>> {
+    return MatchService.request(`/matches/${encodeURIComponent(matchId)}/ready`, {
+      method: "POST",
+      body: JSON.stringify({ operationId, start: true }),
+    });
+  }
+
+  /** Participantes da partida segundo o servidor: anfitrião primeiro. */
+  static participants(match: RemoteMatch): string[] {
+    const guests = match.guestUserIds ?? (match.guestUserId ? [match.guestUserId] : []);
+    return [match.hostUserId, ...guests.filter((id) => id && id !== match.hostUserId)];
+  }
+
   static heartbeat(matchId: string, connected: boolean): Promise<MatchApiResult<RemoteMatch>> {
     return MatchService.request(`/matches/${encodeURIComponent(matchId)}/heartbeat`, {
       method: "POST",
@@ -96,15 +118,16 @@ export class MatchService {
     });
   }
 
+  /** Resultado próprio e o observado de cada rival (`observed`), ou `observedOpponent` de jobs 1v1 antigos. */
   static finish(
     matchId: string,
     result: MatchParticipantResult,
-    observedOpponent: MatchParticipantResult,
+    observations: { observed: Record<string, MatchParticipantResult> } | { observedOpponent: MatchParticipantResult },
     operationId: string,
   ): Promise<MatchApiResult<RemoteMatch>> {
     return MatchService.request(`/matches/${encodeURIComponent(matchId)}/finish`, {
       method: "POST",
-      body: JSON.stringify({ operationId, result, observedOpponent }),
+      body: JSON.stringify({ operationId, result, ...observations }),
     });
   }
 

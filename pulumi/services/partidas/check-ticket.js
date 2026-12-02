@@ -16,4 +16,9 @@ assert.deepEqual(
   { userId: "host", matchId: "match-1" },
 );
 
-console.log("connection ticket: ausente, expirado, usado e participante OK");
+const squad = { id: "match-2", state: "lobby", hostUserId: "host", guestUserIds: ["g1", "g2", "g3"] };
+assert.equal(typeof issueDecision(squad, "g3", now).expiresAt, "string", "o quarto jogador recebe ticket");
+assert.equal(issueDecision({ ...squad, departedUserIds: ["g2"] }, "g2", now).error, "closed", "quem saiu não reconecta");
+assert.equal(issueDecision(squad, "g4", now).error, "not-participant");
+
+console.log("connection ticket: ausente, expirado, usado, saída e participante OK");

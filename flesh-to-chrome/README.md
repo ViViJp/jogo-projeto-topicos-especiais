@@ -1184,10 +1184,10 @@ Os próximos passos, em ordem:
   15.5/15.6), Hollow, Flesh e epílogo. O formato de save já reserva os
   campos `descentState`, `preGateSave` e `endingReached` em
   `src/systems/SaveState.ts` para isso.
-- **Marco 5 — Multiplayer** (Seção 24.5): corrida para dois jogadores por
+- **Marco 5 — Multiplayer** (Seção 24.5): corrida de 2 a 4 jogadores por
   WebRTC implementada em `src/multiplayer/` e `MultiplayerScene`, com pista
   própria, créditos individuais, tempo ajustado, DNF, reconexão e tela de
-  resultado. Falta o teste de aceite em dois dispositivos físicos (roteiro em
+  resultado. Falta o teste de aceite com 2, 3 e 4 dispositivos físicos (roteiro em
   `docs/MULTIPLAYER_SECURITY_AND_PLAYTEST.md`).
 - **Marco 6 — Polimento e entrega** (Seção 24.6): playtests para calibrar
   os valores marcados como provisórios, arte final substituindo os
@@ -1204,7 +1204,7 @@ Os próximos passos, em ordem:
 
 ## Multiplayer via WebRTC — configuração e testes
 
-A corrida usa WebRTC entre os dois navegadores; um servidor de sinalização
+A corrida usa WebRTC entre os navegadores (malha de até 4); um servidor de sinalização
 WebSocket (`server/signaling-server.mjs`) só apresenta os jogadores um ao outro.
 
 ```bash
@@ -1214,10 +1214,10 @@ npm run dev:multiplayer
 
 O comando sobe o servidor de sinalização (porta `8080`) e o jogo acessível na
 rede local (porta `1234`). Abra o jogo pelo IP do computador anfitrião, escolha
-**Multiplayer** no menu e use **Copiar convite** para enviar o link ao oponente.
-A corrida começa quando os dois estiverem na mesma sala.
+**Multiplayer** no menu e use **Copiar convite** para enviar o link a até 3 jogadores.
+Com 2 ou mais conectados, o anfitrião larga com ENTER / A (automático com 4).
 
-- **Teste em uma máquina só:** abra duas abas com `?signal=local&room=TESTE`;
+- **Teste em uma máquina só:** abra de duas a quatro abas (uma conta por perfil) com `?signal=local&room=TESTE`;
   a sinalização passa a usar `BroadcastChannel`, sem servidor.
 - **Outro servidor de sinalização:** `?signal=wss://host/ws`.
 - **Portas e TURN:** variáveis `SIGNALING_PORT`, `GAME_PORT`, `STUN_URL`,

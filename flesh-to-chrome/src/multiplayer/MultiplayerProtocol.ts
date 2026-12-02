@@ -1,4 +1,6 @@
-export const MULTIPLAYER_PROTOCOL_VERSION = 2 as const;
+export const MULTIPLAYER_PROTOCOL_VERSION = 3 as const;
+export const MIN_RACE_PARTICIPANTS = 2;
+export const MAX_RACE_PARTICIPANTS = 4;
 export const MAX_RACE_DURATION_MS = 30 * 60 * 1000;
 export const MAX_PROTOCOL_CREDITS = 100;
 
@@ -14,16 +16,24 @@ interface RaceScopedMessage {
   raceId: string;
 }
 
+export const MAX_DISPLAY_NAME_LENGTH = 24;
+
 export interface PeerStateMessage {
   type: "peer-state";
   protocolVersion: typeof MULTIPLAYER_PROTOCOL_VERSION;
   ready: boolean;
   sentAt: number;
+  /** Nome exibido no lobby, no HUD e no placar. */
+  name: string;
+  /** Peers com DataChannel aberto do lado de quem envia: a largada exige malha completa. */
+  connectedPeers: string[];
 }
 
 export interface RacePrepareMessage extends RaceScopedMessage {
   type: "race-prepare";
   sentAt: number;
+  /** Anfitrião primeiro, depois os demais corredores da largada. */
+  participants: string[];
 }
 
 export interface RaceReadyMessage extends RaceScopedMessage {
@@ -139,8 +149,14 @@ export function isMultiplayerMessage(value: unknown): value is MultiplayerMessag
 
   switch (value.type) {
     case "peer-state":
-      return typeof value.ready === "boolean" && isTimestamp(value.sentAt);
+      return (
+        typeof value.ready === "boolean" &&
+        isTimestamp(value.sentAt) &&
+        isDisplayName(value.name) &&
+        isIdentifierList(value.connectedPeers, 0, MAX_RACE_PARTICIPANTS - 1)
+      );
     case "race-prepare":
+      return hasValidRaceId(value) && isTimestamp(value.sentAt) && isParticipantList(value.participants);
     case "race-ready":
       return hasValidRaceId(value) && isTimestamp(value.sentAt);
     case "player-snapshot":
@@ -181,6 +197,30 @@ export function isMultiplayerMessage(value: unknown): value is MultiplayerMessag
 
 function hasValidRaceId(value: Record<string, unknown>): boolean {
   return isIdentifier(value.raceId);
+}
+
+function isParticipantList(value: unknown): value is string[] {
+  return isIdentifierList(value, MIN_RACE_PARTICIPANTS, MAX_RACE_PARTICIPANTS);
+}
+
+function isIdentifierList(value: unknown, minimum: number, maximum: number): value is string[] {
+  return (
+    Array.isArray(value) &&
+    value.length >= minimum &&
+    value.length <= maximum &&
+    value.every(isIdentifier) &&
+    new Set(value).size === value.length
+  );
+}
+
+/** Texto curto e imprimível: vem de outro cliente e vai direto para a tela. */
+function isDisplayName(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.trim().length > 0 &&
+    value.length <= MAX_DISPLAY_NAME_LENGTH &&
+    !/[\u0000-\u001f\u007f-\u009f]/.test(value)
+  );
 }
 
 function isSessionDescription(value: unknown, expectedType: "offer" | "answer"): boolean {

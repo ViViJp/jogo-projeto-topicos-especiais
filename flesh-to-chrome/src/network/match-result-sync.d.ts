@@ -4,7 +4,8 @@ export interface StoredResultJob {
   operationId: string;
   ownerId: string;
   result: { rawTimeMs: number | null; credits: number; dnf: boolean } | null;
-  observedOpponent: { rawTimeMs: number | null; credits: number; dnf: boolean } | null;
+  observed?: Record<string, { rawTimeMs: number | null; credits: number; dnf: boolean }> | null;
+  observedOpponent?: { rawTimeMs: number | null; credits: number; dnf: boolean } | null;
   failures: number;
   sceneClosed: boolean;
   status: "pending" | "rejected";

@@ -139,5 +139,5 @@ Configuração no GitHub, uma vez: o segredo `PULUMI_ACCESS_TOKEN`, a variável 
 
 ## Cobertura parcial declarada
 
-- UC13/RF-J14: criação, convite, vaga única, WSS, presença, prontidão após DataChannel, retomada, abandono, classificação bilateral e histórico estão integrados. O backend exige confirmação independente e rejeita tempos impossíveis, mas ainda não é autoridade sobre cada frame; essa validação permanece em D04.
+- UC13/RF-J14: criação, convite, até 3 convidados (2 a 4 jogadores), largada pelo anfitrião, WSS, presença, prontidão após DataChannel, retomada, abandono, classificação por consenso entre todos os participantes e histórico estão integrados. O backend exige confirmação independente e rejeita tempos impossíveis, mas ainda não é autoridade sobre cada frame; essa validação permanece em D04.
 - RF-ISN-08/RF-ISN-09: eventos de Conta, Campanha e Partidas chegam automaticamente a Auditoria e Comunicações sem bloquear a operação principal. A central no jogo, preferências, marcos, finais e resultados estão conectados. Feedback SES por SNS e reconciliação agendada da outbox ainda são pendências, portanto os requisitos não devem ser considerados integralmente encerrados.

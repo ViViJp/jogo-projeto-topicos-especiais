@@ -49,4 +49,23 @@ assert.equal(matchLocation("ZZZZZ-99999", "match-2").room, "ZZZZZ-99999");
 assert.equal(inviteForMatch({ id: "match-1", state: "lobby" }, { rematch: false, urlCode: oldCode }), oldCode);
 assert.equal(inviteForMatch({ id: "match-1", inviteCode: "NOVO-23456" }, { rematch: false, urlCode: oldCode }), "NOVO-23456");
 
+// Placar de 4 vindo do servidor: posição em vez de vitória/derrota.
+const standings4 = [
+  { userId: "p2", place: 1 }, { userId: user, place: 2 }, { userId: "p3", place: 3 }, { userId: "p4", place: null },
+];
+const four = { resultStatus: "confirmed", result: { reason: "completed", winnerUserId: "p2", standings: standings4 } };
+assert.equal(resultPanelCopy(four, user).title, "2º LUGAR");
+assert.equal(resultPanelCopy(four, "p2").title, "VITÓRIA");
+assert.equal(resultPanelCopy(four, "p4").title, "DERROTA", "DNF não ganha posição");
+assert.equal(historyVerdict(four, user), "2º LUGAR");
+const tiedTop = { resultStatus: "confirmed", result: {
+  reason: "completed", winnerUserId: null,
+  standings: [{ userId: user, place: 1 }, { userId: "p2", place: 1 }, { userId: "p3", place: 3 }],
+} };
+assert.equal(resultPanelCopy(tiedTop, user).title, "EMPATE");
+assert.equal(resultPanelCopy(tiedTop, "p3").title, "DERROTA");
+assert.equal(historyVerdict({ resultStatus: "confirmed", result: {
+  reason: "abandon", winnerUserId: "p2", standings: [{ userId: "p2", place: 1 }, { userId: user, place: 2 }, { userId: "p3", place: null }],
+} }, user), "2º LUGAR — ABANDONO");
+
 console.log("match labels ok");

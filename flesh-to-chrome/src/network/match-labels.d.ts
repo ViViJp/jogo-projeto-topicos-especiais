@@ -9,6 +9,11 @@ export function resultPanelCopy(match: {
   result?: { winnerUserId?: string | null; reason?: string | null } | null;
 } | null, userId: string): PanelCopy;
 
+export function outcomeFor(
+  result: { winnerUserId?: string | null; standings?: Array<{ userId: string; place: number | null }> } | null | undefined,
+  userId: string,
+): string;
+
 export function historyVerdict(item: {
   resultStatus?: string;
   result?: { winnerUserId?: string | null; reason?: string | null } | null;
