@@ -19,6 +19,7 @@ export class MenuScene extends Phaser.Scene {
   private backdrop!: MenuBackdrop;
   private options: MenuOption[] = [];
   private optionTexts: Phaser.GameObjects.Text[] = [];
+  private optionRows: Phaser.GameObjects.Rectangle[] = [];
   private selectedIndex = 0;
   private confirmVisible = false;
   private confirmText?: Phaser.GameObjects.Text;
@@ -53,11 +54,12 @@ export class MenuScene extends Phaser.Scene {
     const height = this.scale.height;
     const mobile = isMobileViewport();
     this.panelX = Math.max(48, (width - 1_440) / 2 + 48);
-    this.panelY = mobile ? 130 : Math.max(196, height * 0.27);
+    this.panelY = mobile ? 110 : Math.max(196, height * 0.27);
     this.panelWidth = Math.min(mobile ? 620 : 500, width - this.panelX - 48);
-    this.panelHeight = height - this.panelY - (mobile ? 45 : 62);
+    this.panelHeight = height - this.panelY - (mobile ? 20 : 62);
 
     this.optionTexts = [];
+    this.optionRows = [];
     this.options = [];
     this.selectedIndex = 0;
     this.confirmVisible = false;
@@ -116,7 +118,7 @@ export class MenuScene extends Phaser.Scene {
     });
     void this.prepare(preparation);
 
-    this.add.text(
+    const controlsHint = this.add.text(
       this.panelX + this.panelWidth / 2,
       height - 28,
       "↑↓ / W S navegar   ENTER / A confirmar   ESC / B voltar",
@@ -126,6 +128,7 @@ export class MenuScene extends Phaser.Scene {
         color: "#8d96ad",
       },
     ).setOrigin(0.5).setDepth(6);
+    if (mobile) controlsHint.setVisible(false);
   }
 
   update(_time: number, delta: number): void {
@@ -157,26 +160,51 @@ export class MenuScene extends Phaser.Scene {
 
   private renderOptions(): void {
     this.optionTexts.forEach((text) => text.destroy());
+    this.optionRows.forEach((row) => row.destroy());
     this.optionTexts = [];
+    this.optionRows = [];
     this.selectedIndex = 0;
 
+    const mobile = isMobileViewport();
+    const optionCount = this.options.length;
+    const areaTop = this.panelY + 106;
+    const areaHeight = this.panelHeight - 122;
+    const rowGap = optionCount > 6 ? 4 : 12;
+    const rowHeight = Math.min(120, (areaHeight - rowGap * Math.max(0, optionCount - 1)) / Math.max(1, optionCount));
+    const firstRowY = areaTop + (areaHeight - rowHeight * optionCount - rowGap * Math.max(0, optionCount - 1)) / 2 + rowHeight / 2;
     const startY = this.panelY + 104;
     const spacing = this.options.length > 1
       ? Math.min(52, (this.panelHeight - 132) / (this.options.length - 1))
       : 52;
     this.options.forEach((option, index) => {
-      const text = this.add.text(this.panelX + 28, startY + index * spacing, option.label, {
-        fontFamily: "Courier New, monospace",
-        fontSize: isMobileViewport() ? "22px" : "23px",
-        color: "#e8ecff",
-      });
-      if (isMobileViewport()) text.setPadding(8, 5);
-      text.setOrigin(0, 0.5).setDepth(6).setInteractive({ useHandCursor: true })
-        .on("pointerover", () => this.setSelected(index))
-        .on("pointerdown", () => {
+      const y = mobile ? firstRowY + index * (rowHeight + rowGap) : startY + index * spacing;
+      if (mobile) {
+        const row = this.add.rectangle(this.panelX + this.panelWidth / 2, y, this.panelWidth - 44, rowHeight, 0x0c1b28, 0.86)
+          .setStrokeStyle(1, 0x31546b, 0.85)
+          .setDepth(6)
+          .setInteractive({ useHandCursor: true });
+        row.on("pointerover", () => { if (!this.confirmVisible) this.setSelected(index); });
+        row.on("pointerdown", () => {
+          if (this.confirmVisible) return;
           this.setSelected(index);
           this.confirmSelection();
         });
+        this.optionRows.push(row);
+      }
+      const text = this.add.text(this.panelX + (mobile ? 42 : 28), y, option.label, {
+        fontFamily: "Courier New, monospace",
+        fontSize: mobile ? "27px" : "23px",
+        color: "#e8ecff",
+      });
+      text.setOrigin(0, 0.5).setDepth(mobile ? 7 : 6);
+      if (!mobile) {
+        text.setInteractive({ useHandCursor: true })
+          .on("pointerover", () => this.setSelected(index))
+          .on("pointerdown", () => {
+            this.setSelected(index);
+            this.confirmSelection();
+          });
+      }
       this.optionTexts.push(text);
     });
 
@@ -218,6 +246,11 @@ export class MenuScene extends Phaser.Scene {
       text.setText(`${optionIndex === index ? "▶ " : "  "}${this.options[optionIndex].label.toUpperCase()}`);
       text.setColor(optionIndex === index ? "#FFD37C" : "#e8ecff");
       text.setScale(optionIndex === index ? 1.03 : 1);
+    });
+    this.optionRows.forEach((row, optionIndex) => {
+      const selected = optionIndex === index;
+      row.setFillStyle(selected ? 0x183a43 : 0x0c1b28, selected ? 0.96 : 0.86);
+      row.setStrokeStyle(selected ? 2 : 1, selected ? 0xffd37c : 0x31546b, selected ? 1 : 0.85);
     });
   }
 
