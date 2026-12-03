@@ -860,9 +860,8 @@ export class MultiplayerScene extends Phaser.Scene {
 
     try {
       const signaling = await resolveSignaling(this.match?.id);
-      const rtcConfiguration = signaling.serverUrl
-        ? await loadIceConfiguration(signaling.serverUrl)
-        : undefined;
+      // TURN da partida primeiro: com 4 jogadores, um par sem rota direta trava a largada.
+      const rtcConfiguration = await loadIceConfiguration(signaling.serverUrl, this.match?.id);
       if (startId !== this.meshStartId) return;
 
       this.mesh = new WebRtcMesh({
@@ -2278,7 +2277,15 @@ async function resolveSignaling(matchId?: string): Promise<ResolvedSignaling> {
   };
 }
 
-async function loadIceConfiguration(serverUrl?: string): Promise<RTCConfiguration | undefined> {
+/**
+ * Ordem: servidores emitidos pela partida (STUN + TURN temporário, quando a
+ * stack tem TURN), depois o STUN do cloud-config e, no servidor local, /ice-config.
+ */
+async function loadIceConfiguration(serverUrl?: string, matchId?: string): Promise<RTCConfiguration | undefined> {
+  if (matchId) {
+    const issued = await MatchService.iceServers(matchId);
+    if (issued.status === "ok" && issued.value?.length) return { iceServers: issued.value };
+  }
   const published = await CloudSession.iceServers();
   if (published.length) return { iceServers: published };
   if (!serverUrl) return undefined;

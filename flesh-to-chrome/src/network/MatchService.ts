@@ -149,6 +149,17 @@ export class MatchService {
     return { status: "ok", value: result.value.ticket };
   }
 
+  /** STUN e, se configurado na stack, TURN com credencial temporária deste jogador. */
+  static async iceServers(matchId: string): Promise<MatchApiResult<RTCIceServer[]>> {
+    const result = await MatchService.request<{ iceServers?: unknown }>(
+      `/matches/${encodeURIComponent(matchId)}/ice-servers`,
+      { method: "POST" },
+    );
+    if (result.status !== "ok") return { status: result.status, code: result.code };
+    const servers = Array.isArray(result.value?.iceServers) ? result.value.iceServers.filter(isIceServer) : [];
+    return servers.length ? { status: "ok", value: servers } : { status: "unavailable" };
+  }
+
   static history(cursor?: string | null): Promise<MatchApiResult<{ items: MatchHistoryItem[]; nextCursor: string | null }>> {
     const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
     return MatchService.request(`/me/matches${query}`);
@@ -191,4 +202,15 @@ export class MatchService {
       return { status: "unavailable" };
     }
   }
+}
+
+/** Resposta do serviço: só URLs stun:/turn:/turns: e credenciais em texto. */
+function isIceServer(value: unknown): value is RTCIceServer {
+  if (!value || typeof value !== "object") return false;
+  const server = value as { urls?: unknown; username?: unknown; credential?: unknown };
+  const urls = Array.isArray(server.urls) ? server.urls : [server.urls];
+  if (!urls.length || !urls.every((url) => typeof url === "string" && /^(stun|turns?):\S+$/.test(url))) return false;
+  if (server.username !== undefined && typeof server.username !== "string") return false;
+  if (server.credential !== undefined && typeof server.credential !== "string") return false;
+  return true;
 }

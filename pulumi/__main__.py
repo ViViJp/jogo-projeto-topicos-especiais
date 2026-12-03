@@ -331,6 +331,7 @@ ROUTES = {
         "POST /matches/{id}/recover",
         "POST /matches/{id}/leave",
         "POST /matches/{id}/connection-ticket",
+        "POST /matches/{id}/ice-servers",
     ],
     "comunicacoes": [
         "GET /me/notifications",
@@ -909,6 +910,25 @@ if is_prod and publish_domain:
 elif config.get("sesFromEmail"):
     aws.ses.EmailIdentity("ses-from", email=config.get("sesFromEmail"))
 
+def ice_env():
+    """STUN/TURN da corrida. TURN só entra com URL e segredo (coturn use-auth-secret);
+    o segredo nunca vai para o cloud-config público: a Lambda emite credenciais temporárias."""
+    variables = {}
+    stun_urls = config.get("stunUrls")
+    if stun_urls:
+        variables["STUN_URLS"] = stun_urls
+    turn_urls = config.get("turnUrls")
+    turn_secret = config.get_secret("turnSecret")
+    if turn_urls and turn_secret is not None:
+        variables["TURN_URLS"] = turn_urls
+        variables["TURN_SECRET"] = turn_secret
+        ttl = config.get_int("turnTtlSeconds")
+        if ttl:
+            variables["TURN_TTL_SECONDS"] = str(ttl)
+    pulumi.export("turn_enabled", bool(turn_urls and turn_secret is not None))
+    return variables
+
+
 frontend_bucket = None
 frontend = None
 if not (is_prod and publish_domain):
@@ -934,7 +954,7 @@ functions["comunicacoes"] = publish(
     consume_queues=[communications_queue],
 )
 functions["campanha"] = publish("campanha", services["campanha"])
-functions["partidas"] = publish("partidas", services["partidas"])
+functions["partidas"] = publish("partidas", services["partidas"], ice_env())
 signaling_endpoint = websocket_signaling(services["signaling"], functions["partidas"])
 if frontend_bucket is not None:
     aws.s3.BucketObjectv2(
