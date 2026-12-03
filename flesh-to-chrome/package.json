@@ -15,7 +15,7 @@
     "validate:assets": "node scripts/validate-assets.mjs",
     "test:gameplay": "node scripts/test-gameplay-flow.mjs",
     "test:narrative": "node scripts/test-narrative-flow.mjs",
-    "test:multiplayer": "node scripts/test-multiplayer-protocol.mjs",
+    "test:multiplayer": "node scripts/test-multiplayer-protocol.mjs && node scripts/test-race-start-recovery.mjs",
     "test:mobile": "node scripts/test-mobile-controls.mjs"
   },
   "devDependencies": {

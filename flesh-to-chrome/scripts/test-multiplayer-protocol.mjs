@@ -128,6 +128,12 @@ assert.equal(
   }),
   true,
 );
+assert.equal(protocol.isMultiplayerMessage({
+  type: "race-start-ack", protocolVersion: version, raceId, startAt: now + 4000,
+}), true);
+assert.equal(protocol.isMultiplayerMessage({
+  type: "race-start-ack", protocolVersion: version, raceId, startAt: "agora",
+}), false);
 assert.equal(
   protocol.isMultiplayerMessage({
     type: "race-finish",

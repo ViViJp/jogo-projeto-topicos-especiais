@@ -111,6 +111,9 @@ const START_COUNTDOWN_MS = 4_000;
 const START_HANDSHAKE_TIMEOUT_MS = 8_000;
 const START_MIN_LEAD_MS = 2_000;
 const START_MAX_LEAD_MS = 15_000;
+const START_RECOVERY_MS = 60_000;
+const START_GUEST_WAIT_MS = 20_000;
+const START_RETRY_MS = 500;
 const FINISH_CONSISTENCY_TOLERANCE_MS = 2_500;
 const MIN_PLAUSIBLE_RACE_TIME_MS = 15_000;
 const QUIT_CONFIRM_WINDOW_MS = 1_500;
@@ -184,6 +187,7 @@ export class MultiplayerScene extends Phaser.Scene {
   private roster?: RaceRoster;
   /** Anfitrião: corredores que já confirmaram a largada. */
   private readonly raceReadyPeers = new Set<string>();
+  private readonly raceStartAckPeers = new Set<string>();
   /** Revanche: rivais que recusaram o convite. */
   private readonly rematchDeclines = new Set<string>();
   private startRequestInFlight = false;
@@ -195,6 +199,9 @@ export class MultiplayerScene extends Phaser.Scene {
   private abandonedLobbyHandled = false;
   private lastSignalingState: SignalingState = "connecting";
   private preparedRaceId?: string;
+  private recoverableRaceId?: string;
+  private announcedRaceStartAt = 0;
+  private lastRaceStartRetryAt = 0;
   private startHandshakeTimer?: Phaser.Time.TimerEvent;
   private nextStartAttemptAt = 0;
   private phase: RacePhase = "lobby";
@@ -448,7 +455,7 @@ export class MultiplayerScene extends Phaser.Scene {
     }
 
     // No lobby a sala é acompanhada sempre: entrada/saída de jogadores e largada.
-    if (this.phase === "lobby" && this.match && time - this.lastMatchPollAt >= 1000) {
+    if ((this.phase === "lobby" || this.phase === "countdown") && this.match && time - this.lastMatchPollAt >= 1000) {
       this.lastMatchPollAt = time;
       void this.refreshBackendReady();
     }
@@ -462,6 +469,8 @@ export class MultiplayerScene extends Phaser.Scene {
       this.sendReady();
       this.lastHeartbeatAt = time;
     }
+
+    if (this.phase === "countdown" || this.phase === "racing") this.retryRaceStart(time);
 
     // Só o anfitrião larga; com a sala cheia e a malha completa a largada é automática.
     if (this.phase === "lobby" && this.input$.isConfirmJustDown()) void this.requestStart();
@@ -503,6 +512,7 @@ export class MultiplayerScene extends Phaser.Scene {
     this.rivals.clear();
     this.roster = undefined;
     this.raceReadyPeers.clear();
+    this.raceStartAckPeers.clear();
     this.rematchDeclines.clear();
     this.startRequestInFlight = false;
     this.backendRunningAt = 0;
@@ -510,6 +520,9 @@ export class MultiplayerScene extends Phaser.Scene {
     this.expectedReadyPeers.clear();
     this.abandonedLobbyHandled = false;
     this.preparedRaceId = undefined;
+    this.recoverableRaceId = undefined;
+    this.announcedRaceStartAt = 0;
+    this.lastRaceStartRetryAt = 0;
     this.clearStartHandshakeTimer();
     this.nextStartAttemptAt = 0;
     this.phase = "lobby";
@@ -755,7 +768,12 @@ export class MultiplayerScene extends Phaser.Scene {
     this.matchPollInFlight = true;
     try {
       const result = await MatchService.read(this.match.id);
-      if (result.status !== "ok" || !result.value || this.phase !== "lobby") return;
+      if (result.status !== "ok" || !result.value) return;
+      if (result.value.state === "cancelled" || (result.value.state === "finished" && this.phase === "lobby")) {
+        this.showRemoteResult(result.value);
+        return;
+      }
+      if (this.phase !== "lobby") return;
       this.match = result.value;
       if (this.match.state === "running") {
         this.syncBackendRunning();
@@ -1012,6 +1030,9 @@ export class MultiplayerScene extends Phaser.Scene {
       case "race-start":
         this.handleRaceStart(peerId, message.raceId, message.startAt);
         break;
+      case "race-start-ack":
+        this.handleRaceStartAck(peerId, message.raceId, message.startAt);
+        break;
       case "player-snapshot": {
         const rival = this.rivals.get(peerId);
         if (rival && this.isSnapshotConsistent(rival, message)) {
@@ -1144,6 +1165,7 @@ export class MultiplayerScene extends Phaser.Scene {
     const raceId = randomToken(12);
     this.preparedRaceId = raceId;
     this.raceReadyPeers.clear();
+    this.raceStartAckPeers.clear();
     this.expectedReadyPeers.clear();
     reachable.forEach((id) => this.expectedReadyPeers.add(id));
     this.setupRivals(others);
@@ -1196,6 +1218,8 @@ export class MultiplayerScene extends Phaser.Scene {
     // Uma nova tentativa do anfitrião substitui a anterior, que ele já abandonou.
     this.clearStartHandshakeTimer();
     this.preparedRaceId = raceId;
+    this.recoverableRaceId = undefined;
+    this.announcedRaceStartAt = 0;
     this.setupRivals(others);
     this.statusText?.setText("Pronto. Aguardando confirmação da largada...").setColor("#7CFCEA");
     this.mesh?.broadcast({
@@ -1204,10 +1228,15 @@ export class MultiplayerScene extends Phaser.Scene {
       raceId,
       sentAt: Date.now(),
     });
-    this.armStartHandshakeTimeout(raceId);
+    this.armStartHandshakeTimeout(raceId, START_GUEST_WAIT_MS);
   }
 
   private handleRaceReady(peerId: string, raceId: string): void {
+    if ((this.phase === "countdown" || this.phase === "racing") &&
+      raceId === this.preparedRaceId && this.isHost() && this.rivals.has(peerId)) {
+      this.broadcastRaceStart(raceId, this.raceStartAt);
+      return;
+    }
     if (
       this.phase !== "lobby" ||
       raceId !== this.preparedRaceId ||
@@ -1220,38 +1249,80 @@ export class MultiplayerScene extends Phaser.Scene {
     if ([...this.expectedReadyPeers].some((id) => !this.raceReadyPeers.has(id))) return;
     this.clearStartHandshakeTimer();
     const startAt = Date.now() + START_COUNTDOWN_MS;
-    this.mesh?.broadcast({
-      type: "race-start",
-      protocolVersion: MULTIPLAYER_PROTOCOL_VERSION,
-      raceId,
-      startAt,
-    });
+    this.broadcastRaceStart(raceId, startAt);
     this.scheduleRace(raceId, startAt);
   }
 
   private handleRaceStart(peerId: string, raceId: string, remoteStartAt: number): void {
     if (
-      this.phase !== "lobby" ||
-      raceId !== this.preparedRaceId ||
       !this.match ||
       peerId !== this.match.hostUserId ||
       peerId === this.localPeerId
     ) {
       return;
     }
+    // Duplicatas são esperadas: o ACK pode se perder mesmo depois de o
+    // convidado ter recebido a largada. Reconfirmar sem reiniciar o relógio.
+    if (this.phase === "countdown" || this.phase === "racing") {
+      if (raceId === this.preparedRaceId && remoteStartAt === this.announcedRaceStartAt) {
+        this.ackRaceStart(raceId, remoteStartAt);
+      }
+      return;
+    }
+    if (this.phase !== "lobby" || (raceId !== this.preparedRaceId && raceId !== this.recoverableRaceId)) return;
     const localStartAt = remoteStartAt + (this.clockOffsets.get(peerId) ?? 0);
     const leadTime = localStartAt - Date.now();
-    if (leadTime < START_MIN_LEAD_MS || leadTime > START_MAX_LEAD_MS) {
+    if (leadTime < -START_RECOVERY_MS || leadTime > START_MAX_LEAD_MS) {
       this.failStartHandshake("Largada rejeitada por horário inconsistente.");
       return;
     }
+    if (raceId === this.recoverableRaceId) {
+      const others = MatchService.participants(this.match).filter((id) => id !== this.localPeerId);
+      this.setupRivals(others);
+    }
     this.clearStartHandshakeTimer();
+    this.announcedRaceStartAt = remoteStartAt;
+    this.recoverableRaceId = undefined;
     this.scheduleRace(raceId, localStartAt);
+    this.ackRaceStart(raceId, remoteStartAt);
+    if (leadTime < START_MIN_LEAD_MS) this.flashRaceMessage("LARGADA RECUPERADA — TEMPO CONTINUA");
   }
 
-  private armStartHandshakeTimeout(raceId: string): void {
+  private ackRaceStart(raceId: string, startAt: number): void {
+    this.mesh?.broadcast({
+      type: "race-start-ack",
+      protocolVersion: MULTIPLAYER_PROTOCOL_VERSION,
+      raceId,
+      startAt,
+    });
+  }
+
+  private handleRaceStartAck(peerId: string, raceId: string, startAt: number): void {
+    if (!this.isHost() || (this.phase !== "countdown" && this.phase !== "racing") ||
+      raceId !== this.preparedRaceId || startAt !== this.raceStartAt || !this.expectedReadyPeers.has(peerId)) return;
+    this.raceStartAckPeers.add(peerId);
+  }
+
+  private broadcastRaceStart(raceId: string, startAt: number): void {
+    this.mesh?.broadcast({
+      type: "race-start",
+      protocolVersion: MULTIPLAYER_PROTOCOL_VERSION,
+      raceId,
+      startAt,
+    });
+  }
+
+  private retryRaceStart(time: number): void {
+    if (!this.isHost() || !this.preparedRaceId ||
+      [...this.expectedReadyPeers].every((id) => this.raceStartAckPeers.has(id)) ||
+      time - this.lastRaceStartRetryAt < START_RETRY_MS) return;
+    this.lastRaceStartRetryAt = time;
+    this.broadcastRaceStart(this.preparedRaceId, this.raceStartAt);
+  }
+
+  private armStartHandshakeTimeout(raceId: string, timeoutMs = START_HANDSHAKE_TIMEOUT_MS): void {
     this.clearStartHandshakeTimer();
-    this.startHandshakeTimer = this.time.delayedCall(START_HANDSHAKE_TIMEOUT_MS, () => {
+    this.startHandshakeTimer = this.time.delayedCall(timeoutMs, () => {
       if (this.phase === "lobby" && this.preparedRaceId === raceId) {
         this.failStartHandshake("Nem todos confirmaram a largada. Tentando novamente...");
       }
@@ -1265,8 +1336,10 @@ export class MultiplayerScene extends Phaser.Scene {
 
   private failStartHandshake(message: string): void {
     this.clearStartHandshakeTimer();
+    if (!this.isHost() && this.preparedRaceId) this.recoverableRaceId = this.preparedRaceId;
     this.preparedRaceId = undefined;
     this.raceReadyPeers.clear();
+    this.raceStartAckPeers.clear();
     this.expectedReadyPeers.clear();
     this.rivals.clear();
     this.roster = undefined;
@@ -1754,6 +1827,21 @@ export class MultiplayerScene extends Phaser.Scene {
   private showRemoteResult(match: RemoteMatch): void {
     const previous = this.match?.resultStatus;
     this.match = match;
+    if (match.state === "cancelled") this.raceCancelled = true;
+    if (match.state === "cancelled" && this.phase !== "finished") {
+      this.clearStartHandshakeTimer();
+      this.phase = "finished";
+      this.freezePlayer();
+      this.showResultOverlay("CORRIDA CANCELADA", "A partida foi cancelada no servidor.\nNinguém vence e nada entra no histórico.");
+      return;
+    }
+    if (match.state === "finished" && this.phase === "lobby") {
+      this.clearStartHandshakeTimer();
+      this.phase = "finished";
+      this.freezePlayer();
+      this.showResultOverlay("CORRIDA ENCERRADA", "A sessão terminou antes de recuperar a largada.\nConfira o histórico no menu.");
+      return;
+    }
     if (this.phase !== "finished") return;
     const userId = CloudSession.current()?.profile.id || "";
     const copy = resultPanelCopy(match, userId);
@@ -2059,12 +2147,7 @@ export class MultiplayerScene extends Phaser.Scene {
     if (this.phase === "countdown" || this.phase === "racing") {
       // Só o anfitrião emite a largada; os convidados ignoram race-start de outros.
       if (this.isHost()) {
-        this.mesh?.broadcast({
-          type: "race-start",
-          protocolVersion: MULTIPLAYER_PROTOCOL_VERSION,
-          raceId: this.preparedRaceId,
-          startAt: this.raceStartAt,
-        });
+        this.broadcastRaceStart(this.preparedRaceId, this.raceStartAt);
       }
       this.sendSnapshot();
     }

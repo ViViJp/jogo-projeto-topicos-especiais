@@ -159,7 +159,8 @@ for (const phase of ["lobby", "countdown", "racing"]) {
   const calls = { heartbeat: 0, poll: 0, countdown: 0, deadline: 0, player: 0, runtime: 0, pause: 0, resume: 0, snapshots: 0 };
   const scene = Object.create(MultiplayerScene.prototype);
   scene.phase = phase;
-  scene.match = { id: "match" };
+  scene.localPeerId = "local";
+  scene.match = { id: "match", hostUserId: "host" };
   scene.mesh = phase === "lobby" ? {} : undefined;
   scene.lastMatchPollAt = 0;
   scene.lastBackendHeartbeatAt = 0;
@@ -197,7 +198,7 @@ for (const phase of ["lobby", "countdown", "racing"]) {
   assert.equal(calls.pause, 1, `${phase}: física local congelada`);
   assert.equal(scene.quitConfirmUntil, 0, `${phase}: confirmação antiga de saída cancelada`);
   assert.equal(calls.player, 0, `${phase}: jogador não se move`);
-  assert.equal(calls.poll, phase === "lobby" ? 1 : 0);
+  assert.equal(calls.poll, phase === "racing" ? 0 : 1, "cancelamentos são consultados durante a contagem");
   assert.equal(calls.countdown, phase === "countdown" ? 1 : 0, "contagem real segue ativa");
   assert.equal(calls.deadline, phase === "racing" ? 1 : 0, "prazo de chegada segue ativo");
   assert.equal(calls.snapshots, phase === "lobby" ? 0 : 1);

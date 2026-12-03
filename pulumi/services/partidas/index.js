@@ -745,12 +745,14 @@ async function leaveMatch(userId, match, opId, mark, requestId) {
   }
   const participants = participantIds(match);
   if (match.state === "lobby" && userId !== match.hostUserId) return leaveLobbyAsGuest(userId, match, opId, mark);
-  if (match.state === "running" && participants.length > 2) return departRace(userId, match, opId, mark);
 
-  // Anfitrião saindo do lobby fecha a sala; no 1v1 em corrida o outro vence,
-  // exceto na largada (contagem regressiva), que só cancela.
+  // A janela inicial cancela a corrida inteira, independentemente do número
+  // de participantes. Depois dela, uma saída em 3/4 jogadores vira DNF.
   const beforeStart = match.state === "lobby";
   const cancelled = beforeStart || earlyAbandon(match);
+  if (match.state === "running" && participants.length > 2 && !cancelled) {
+    return departRace(userId, match, opId, mark);
+  }
   const finishedAt = nowIso();
   const result = cancelled
     ? null
