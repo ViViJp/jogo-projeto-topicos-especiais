@@ -92,9 +92,10 @@ TURN_CREDENTIAL=segredo \
 npm run dev:multiplayer
 ```
 
-O servidor publica essa configuração em `/ice-config`. Em produção, use
-credenciais TURN temporárias e exponha jogo e WebSocket com HTTPS/WSS por um
-proxy reverso. O servidor limita cada sala a 4 jogadores por
+O servidor publica essa configuração em `/ice-config`. Na nuvem, o TURN é
+configurado na stack e cada jogador recebe credencial temporária (veja
+"Especificações para 4 jogadores na mesma sala" abaixo); no servidor local,
+exponha jogo e WebSocket com HTTPS/WSS por um proxy reverso. O servidor limita cada sala a 4 jogadores por
 padrão; altere com `MAX_PEERS_PER_ROOM` sabendo que um mesh NxN cresce
 quadraticamente (o jogo nunca larga com mais de 4).
 
@@ -114,6 +115,46 @@ créditos coletados e não interrompe o cronômetro. Quando o primeiro termina, 
 demais recebem 20 s antes do DNF; o placar final ordena todos os corredores. O resultado usa `tempo bruto - 0,5 s por crédito`, com
 bônus máximo de 10 s, e aplica os desempates de créditos e tempo bruto do GDD.
 Direção: GDD + estética **cyberpunk** (ascensão social / Glitch City). Level design e playtest de pulos usam os mapas de referência integrados ao runtime em `flesh-to-chrome/src/assets/`.
+
+### Especificações para 4 jogadores na mesma sala
+
+**Jogadores**
+
+- 2 a 4 pessoas, **cada uma com a própria conta Google** (login pelo Cognito);
+  a mesma conta não ocupa duas vagas.
+- Quem cria a sala é o anfitrião (★) e envia o convite para até 3 pessoas; o
+  5º recebe "sala cheia". O convite vale até lotar ou largar.
+- O anfitrião larga com ENTER / A quando todos aparecem como "pronto"; com 4 a
+  largada é automática.
+- Navegador de desktop atual com WebRTC (Chrome, Edge ou Firefox). Abas abertas
+  numa versão antiga do jogo precisam ser recarregadas (protocolo P2P v3).
+
+**Rede**
+
+- A corrida é uma malha P2P: com 4 jogadores cada navegador mantém 3 conexões
+  (6 no total), e **a largada exige todas abertas**.
+- STUN resolve redes domésticas comuns. Com qualquer jogador em NAT simétrico
+  ou rede que bloqueia P2P (4G/5G, empresa, universidade), é preciso **TURN**;
+  sem ele, aquele par não conecta e a sala não larga.
+- Tráfego por jogador: cerca de 15 snapshots/s para cada rival, perto de
+  110 kbit/s de subida e de descida com 4 jogadores. Passando tudo pelo TURN,
+  uma sala cheia usa menos de 1 Mbit/s no servidor de relay.
+
+**Infraestrutura**
+
+- Serviço Partidas e sinalização AWS com 4 vagas por sala (`pulumi/services`).
+- TURN configurado na stack: `turnUrls` e `turnSecret`, num servidor com
+  segredo compartilhado (coturn `use-auth-secret`). Passo a passo em
+  [`pulumi/README.md`](pulumi/README.md#turn-do-multiplayer). O segredo nunca
+  vai para o `cloud-config.json`: a rota `POST /matches/{id}/ice-servers`
+  entrega a cada participante uma credencial temporária (1 h por padrão).
+- Sem TURN configurado, o jogo funciona só com STUN, como antes.
+
+**Aceite**
+
+Antes de liberar na produção, rode o roteiro de
+[`flesh-to-chrome/docs/MULTIPLAYER_SECURITY_AND_PLAYTEST.md`](flesh-to-chrome/docs/MULTIPLAYER_SECURITY_AND_PLAYTEST.md)
+com 2, 3 e 4 jogadores reais, com pelo menos um deles em outra rede.
 
 ### Segurança e aceite do multiplayer
 

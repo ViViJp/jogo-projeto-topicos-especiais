@@ -107,6 +107,53 @@ Para o e-mail na dev, use um endereço que você possa abrir e confirme o pedido
 pulumi config set flesh-to-chrome:sesFromEmail seu-email@exemplo.com
 ```
 
+## TURN do multiplayer
+
+Com 4 jogadores a largada exige que todos estejam conectados entre si. Um
+jogador em rede que bloqueia P2P (4G, empresa, universidade) só conecta por
+relay TURN. A stack não sobe o servidor TURN: aponta para um que vocês operam.
+
+O servidor precisa aceitar **segredo compartilhado** no formato TURN REST
+(coturn `use-auth-secret`, eturnal ou Pion TURN). A Lambda `partidas` assina,
+para cada participante, um usuário `<expira>:<userId>` com HMAC-SHA1 desse
+segredo. Serviços gerenciados que emitem credenciais pela própria API (Twilio,
+Cloudflare) exigem um adaptador na Lambda.
+
+Exemplo mínimo de `/etc/turnserver.conf` (coturn):
+
+```
+listening-port=3478
+tls-listening-port=5349
+use-auth-secret
+static-auth-secret=GERE_UM_SEGREDO_LONGO
+realm=flesh-to-chrome.negoci.online
+min-port=49152
+max-port=65535
+fingerprint
+no-cli
+```
+
+Libere 3478 UDP/TCP, 5349 TCP (TLS, para `turns:`) e 49152–65535 UDP. Para
+TLS, configure `cert` e `pkey` com um certificado do domínio do TURN.
+
+Na pasta `pulumi`, com a stack desejada selecionada:
+
+```bash
+pulumi config set flesh-to-chrome:turnUrls "turn:turn.exemplo.com:3478?transport=udp,turns:turn.exemplo.com:5349?transport=tcp"
+pulumi config set --secret flesh-to-chrome:turnSecret   # o mesmo static-auth-secret do coturn
+pulumi config set flesh-to-chrome:turnTtlSeconds 3600    # opcional, padrão 1 h
+pulumi config set flesh-to-chrome:stunUrls "stun:turn.exemplo.com:3478"  # opcional
+```
+
+O `pulumi up` (ou o deploy da `main`) passa esses valores para a Lambda
+`partidas`, e o output `turn_enabled` mostra se o TURN entrou. Sem
+`turnUrls` e `turnSecret`, a rota `POST /matches/{id}/ice-servers` devolve
+só STUN. O segredo fica criptografado no estado do Pulumi e na variável de
+ambiente da Lambda; nunca vai para o `cloud-config.json` nem para o Git.
+
+Para conferir: numa corrida, `chrome://webrtc-internals` deve mostrar um par
+de candidatos `relay` quando a conexão direta não é possível.
+
 ## Integração e deploy contínuos
 
 Dois workflows em `.github/workflows`:

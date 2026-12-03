@@ -180,6 +180,18 @@ function observedBy(self, results) {
   assert.equal(store.has("USER#g3|ACTIVE"), false, "quem saiu pode entrar em outra sala");
   assert.equal((await call("g4", "POST", "/matches/join", { inviteCode: room.inviteCode })).status, 200, "a vaga reaberta aceita outro");
 
+  // ICE: STUN para todos; TURN temporário só quando configurado, e só para participantes.
+  const stunOnly = await call("g1", "POST", `/matches/${room.id}/ice-servers`);
+  assert.equal(stunOnly.status, 200);
+  assert.equal(stunOnly.body.iceServers.length, 1, "sem TURN configurado, só STUN");
+  process.env.TURN_URLS = "turn:turn.exemplo.com:3478";
+  process.env.TURN_SECRET = "segredo";
+  const relayed = await call("g1", "POST", `/matches/${room.id}/ice-servers`);
+  assert.match(relayed.body.iceServers[1].username, /^\d+:g1$/, "credencial TURN atrelada ao jogador");
+  assert.equal((await call("intruso", "POST", `/matches/${room.id}/ice-servers`)).status, 403);
+  delete process.env.TURN_URLS;
+  delete process.env.TURN_SECRET;
+
   // Largada: só o anfitrião, e só com todos prontos.
   for (const player of ["h", "g1", "g2"]) await call(player, "POST", `/matches/${room.id}/ready`, {});
   assert.equal((await call("g1", "POST", `/matches/${room.id}/ready`, { start: true })).status, 403, "convidado não larga");
@@ -204,6 +216,7 @@ function observedBy(self, results) {
     ["g1", 1], ["h", 2], ["g2", 3], ["g4", null],
   ]);
   assert.equal(["h", "g1", "g2", "g4"].every((id) => !store.has(`USER#${id}|ACTIVE`)), true);
+  assert.equal((await call("h", "POST", `/matches/${room.id}/ice-servers`)).status, 409, "partida encerrada não emite credencial");
   assert.equal(["h", "g1", "g2", "g4"].every((id) => [...store.keys()].some((k) => k.startsWith(`USER#${id}|RESULT#`))), true,
     "todos recebem a partida no histórico");
 

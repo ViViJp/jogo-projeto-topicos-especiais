@@ -4,6 +4,7 @@ const { DynamoDBDocumentClient, DeleteCommand, GetCommand, PutCommand, QueryComm
 const { generateCode, normalizeCode, hashCode } = require("./codes");
 const { buildRaceResult, incompleteConfirmation, normalizeParticipant, resolveStandings } = require("./results");
 const { consumeDecision, issueDecision } = require("./ticket");
+const { iceServersFor } = require("./ice");
 const {
   MAX_PARTICIPANTS,
   PRESENCE_LEASE_MS,
@@ -142,6 +143,12 @@ exports.handler = async (event) => {
       if (!ticketMatch) return fail(404, "NOT_FOUND", "Partida ausente.", requestId);
       return issueConnectionTicket(userId, ticketMatch, requestId);
     }
+    const iceRoute = path.match(/^\/matches\/([^/]+)\/ice-servers$/);
+    if (method === "POST" && iceRoute) {
+      const iceMatch = await getKey(`MATCH#${iceRoute[1]}`, "META");
+      if (!iceMatch) return fail(404, "NOT_FOUND", "Partida ausente.", requestId);
+      return issueIceServers(userId, iceMatch, requestId);
+    }
     if (method === "GET" && path === "/me/matches") return listResults(event, userId);
 
     const body = method === "GET" ? {} : readBody(event);
@@ -221,6 +228,14 @@ async function issueConnectionTicket(userId, match, requestId) {
     ConditionExpression: "attribute_not_exists(pk)",
   }));
   return response(201, { ticket, expiresAt: decision.expiresAt, userId, matchId: match.id });
+}
+
+/** STUN e TURN temporário só para quem está na partida, enquanto ela aceita conexão. */
+function issueIceServers(userId, match, requestId) {
+  const decision = issueDecision(match, userId, Date.now());
+  if (decision.error === "not-participant") return fail(403, "FORBIDDEN", "Partida de outro jogador.", requestId);
+  if (decision.error) return fail(409, "MATCH_CLOSED", "A partida não aceita mais conexão.", requestId);
+  return response(200, iceServersFor(userId, Date.now()));
 }
 
 async function consumeStoredTicket(ticket) {
