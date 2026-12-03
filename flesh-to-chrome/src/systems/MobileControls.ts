@@ -1,4 +1,5 @@
 import type { GameAction } from "../config/Controls";
+import type { AbilityState } from "./AbilityState";
 
 type MobileMode = "hidden" | "gameplay" | "paused" | "navigation" | "dialog";
 
@@ -34,7 +35,25 @@ class MobileControls {
       button.addEventListener("pointercancel", release);
       button.addEventListener("lostpointercapture", release);
     });
+    this.setGameplayAbilities({ arms: false, eyes: false, thrusters: false });
     if (typeof window !== "undefined") window.addEventListener("blur", () => this.clear());
+  }
+
+  setGameplayAbilities(abilities: Pick<AbilityState, "arms" | "eyes" | "thrusters">): void {
+    const available: Partial<Record<GameAction, boolean>> = {
+      attack: abilities.arms,
+      scan: abilities.eyes,
+      dash: abilities.thrusters,
+    };
+    for (const action of ["attack", "scan", "dash"] as const) {
+      const button = this.root?.querySelector<HTMLButtonElement>(`button[data-action="${action}"]`);
+      if (button) button.dataset.available = String(available[action]);
+      if (!available[action]) {
+        this.held.delete(action);
+        this.justPressed.delete(action);
+        button?.classList.remove("pressed");
+      }
+    }
   }
 
   show(mode: Exclude<MobileMode, "hidden">): void {

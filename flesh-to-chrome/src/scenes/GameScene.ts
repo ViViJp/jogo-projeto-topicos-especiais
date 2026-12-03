@@ -232,7 +232,7 @@ export class GameScene extends Phaser.Scene {
   private readonly handleViewportResize = (): void => {
     this.scanOverlay?.setDisplaySize(this.scale.width, this.scale.height);
     this.pauseText?.setPosition(this.scale.width / 2, this.scale.height / 2);
-    this.syncStatusText?.setPosition(this.scale.width - 18, 18);
+    this.syncStatusText?.setPosition(this.scale.width - 18, isMobileViewport() ? 170 : 18);
   };
 
   private readonly handleSceneShutdown = (): void => {
@@ -628,6 +628,7 @@ export class GameScene extends Phaser.Scene {
 
     this.save = SaveState.load();
     this.input$ = new InputManager(this);
+    mobileControls.setGameplayAbilities(this.activeAbilities);
     if (this.scene.isActive("LoadingScene")) {
       this.events.once(Phaser.Scenes.Events.RESUME, () => mobileControls.show("gameplay"));
     } else {
@@ -636,7 +637,7 @@ export class GameScene extends Phaser.Scene {
     this.credits = new CreditsSystem(this.data$.wallet, this.data$.consolidatedCreditIds);
     this.hud = new HUD(this);
     this.hud.setDashUnlocked(this.activeAbilities.thrusters);
-    this.syncStatusText = this.add.text(this.scale.width - 18, 18, "", {
+    this.syncStatusText = this.add.text(this.scale.width - 18, isMobileViewport() ? 170 : 18, "", {
       fontFamily: "Courier New, monospace",
       fontSize: "14px",
       color: "#FFD37C",

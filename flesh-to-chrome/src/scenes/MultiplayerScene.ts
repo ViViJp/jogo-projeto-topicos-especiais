@@ -1267,6 +1267,7 @@ export class MultiplayerScene extends Phaser.Scene {
   }
 
   private createRaceWorld(): void {
+    mobileControls.setGameplayAbilities(ALL_ABILITIES);
     this.lobbyObjects.forEach((object) => object.setVisible(false));
     this.physics.world.gravity.y = GRAVITY_Y;
     this.runtime = new TiledPhase5Runtime(
@@ -1356,7 +1357,10 @@ export class MultiplayerScene extends Phaser.Scene {
     // Uma linha por rival, na cor dele (a mesma do sprite e de todas as telas).
     [...this.rivals.values()].forEach((rival, index) => {
       rival.hudText = this.add
-        .text(this.scale.width - 24, 8 + index * 22, "", textStyle(rival.color, "15px"))
+        .text(this.scale.width - 24, (isMobileViewport() ? 170 : 8) + index * 22, "", {
+          ...textStyle(rival.color, "15px"),
+          ...(isMobileViewport() ? { backgroundColor: "#05050acc", padding: { x: 5, y: 3 } } : {}),
+        })
         .setOrigin(1, 0)
         .setScrollFactor(0)
         .setDepth(1001);
