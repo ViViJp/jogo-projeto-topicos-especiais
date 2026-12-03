@@ -50,6 +50,9 @@
         }
         #rotate-device span { font-size: 54px; }
         #rotate-device small { color: #c8cfe8; font-size: 15px; }
+        #rotate-device .multiplayer-orientation-note { display: none; }
+        html[data-orientation-context="multiplayer"] #rotate-device .default-orientation-note { display: none; }
+        html[data-orientation-context="multiplayer"] #rotate-device .multiplayer-orientation-note { display: block; }
       }
       @media (pointer: coarse) and (orientation: landscape) {
         #mobile-controls:not([data-mode="hidden"]) {
@@ -86,13 +89,16 @@
         #mobile-controls .attack { right: calc(env(safe-area-inset-right) + 18px); bottom: calc(env(safe-area-inset-bottom) + 16px); }
         #mobile-controls .scan { right: calc(env(safe-area-inset-right) + 90px); bottom: calc(env(safe-area-inset-bottom) + 16px); }
         #mobile-controls .dash { right: calc(env(safe-area-inset-right) + 162px); bottom: calc(env(safe-area-inset-bottom) + 16px); }
-        #mobile-controls .pause {
+        #mobile-controls .pause, #mobile-controls .leave {
           right: calc(env(safe-area-inset-right) + 16px);
           top: calc(env(safe-area-inset-top) + 10px);
           width: 54px;
           height: 42px;
           border-radius: 8px;
         }
+        #mobile-controls .leave { display: none; width: 66px; }
+        #mobile-controls[data-mode="multiplayer"] .pause { display: none; }
+        #mobile-controls[data-mode="multiplayer"] .leave { display: flex; }
         #mobile-controls .pause-action { display: none; }
         #mobile-controls .navigation-action { display: none; }
         #mobile-controls[data-mode="paused"] .gameplay-action { display: none; }
@@ -129,6 +135,7 @@
       <button class="scan gameplay-action" data-action="scan" aria-label="Scan">SCAN</button>
       <button class="attack gameplay-action" data-action="attack" aria-label="Atacar">ATACAR</button>
       <button class="pause gameplay-action" data-action="pause" aria-label="Pausar">Ⅱ</button>
+      <button class="leave gameplay-action" data-action="pause" aria-label="Sair da corrida">SAIR</button>
       <button class="menu pause-action" data-action="menuDown">MENU</button>
       <button class="restart pause-action" data-action="confirm">REINICIAR</button>
       <button class="resume pause-action" data-action="pause">VOLTAR</button>
@@ -140,7 +147,8 @@
     <div id="rotate-device" role="status" aria-live="polite">
       <span aria-hidden="true">⟳</span>
       Vire o celular para jogar
-      <small>Use o modo paisagem para ver o jogo e os controles.</small>
+      <small class="default-orientation-note">Use o modo paisagem para ver o jogo e os controles.</small>
+      <small class="multiplayer-orientation-note">A corrida e o tempo continuam. Volte ao modo paisagem para jogar.</small>
     </div>
     <script type="module" src="./main.ts"></script>
   </body>

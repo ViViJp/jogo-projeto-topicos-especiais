@@ -39,12 +39,14 @@ export class InputManager {
   }
 
   private anyJustDown(action: GameAction): boolean {
+    if (mobileControls.isOrientationBlocked()) return false;
     const keys = this.keys[action];
     const viaKeyboard = keys?.some((key) => Phaser.Input.Keyboard.JustDown(key)) ?? false;
     return viaKeyboard || this.isGamepadJustDown(action) || mobileControls.consumeJustDown(action);
   }
 
   private anyIsDown(action: GameAction): boolean {
+    if (mobileControls.isOrientationBlocked()) return false;
     const keys = this.keys[action];
     const viaKeyboard = keys?.some((key) => key.isDown) ?? false;
     return viaKeyboard || this.isGamepadActionDown(action) || mobileControls.isDown(action);
@@ -111,6 +113,7 @@ export class InputManager {
   }
 
   isAttackJustDown(): boolean {
+    if (mobileControls.isOrientationBlocked()) return false;
     const viaKeyboard = this.anyJustDown("attack");
     const viaMouse = this.attackPointerJustDown;
     return viaKeyboard || viaMouse;

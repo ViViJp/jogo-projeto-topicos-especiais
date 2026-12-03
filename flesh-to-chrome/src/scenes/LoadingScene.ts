@@ -15,6 +15,11 @@ export class LoadingScene extends Phaser.Scene {
   private statusText!: Phaser.GameObjects.Text;
   private targetScene?: Phaser.Scene;
   private failed = false;
+  private retryInProgress = false;
+  private retryButton?: Phaser.GameObjects.Rectangle;
+  private menuButton?: Phaser.GameObjects.Rectangle;
+  private retryLabel?: Phaser.GameObjects.Text;
+  private menuLabel?: Phaser.GameObjects.Text;
   private transitionFinished = false;
   private failedAsset = "";
   private barX = 0;
@@ -41,11 +46,12 @@ export class LoadingScene extends Phaser.Scene {
     const centerX = width / 2;
     const centerY = height / 2;
     const panelWidth = Math.min(760, width - 80);
-    const panelHeight = 330;
+    const panelHeight = 390;
     const panelX = centerX - panelWidth / 2;
     const panelY = centerY - panelHeight / 2;
 
     this.failed = false;
+    this.retryInProgress = false;
     this.transitionFinished = false;
     this.failedAsset = "";
     this.input$ = new InputManager(this);
@@ -114,13 +120,28 @@ export class LoadingScene extends Phaser.Scene {
     }).setOrigin(0.5);
     this.statusText = this.add.text(centerX, panelY + 278, "PREPARANDO CONEXÃO...", {
       fontFamily: "Courier New, monospace",
-      fontSize: "13px",
+      fontSize: "20px",
       color: "#8D96AD",
       align: "center",
       wordWrap: { width: panelWidth - 70 },
     }).setOrigin(0.5);
+    const buttonWidth = Math.min(260, (panelWidth - 90) / 2);
+    const buttonY = panelY + 335;
+    const addFailureButton = (x: number, label: string, action: () => void): [Phaser.GameObjects.Rectangle, Phaser.GameObjects.Text] => {
+      const button = this.add.rectangle(x, buttonY, buttonWidth, 82, 0x102332, 1)
+        .setStrokeStyle(2, 0x7cfcea)
+        .setVisible(false);
+      const text = this.add.text(x, buttonY, label, {
+        fontFamily: "Courier New, monospace",
+        fontSize: "22px",
+        color: "#E8ECFF",
+      }).setOrigin(0.5).setVisible(false);
+      button.on("pointerdown", action);
+      return [button, text];
+    };
+    [this.retryButton, this.retryLabel] = addFailureButton(centerX - buttonWidth / 2 - 12, "TENTAR NOVAMENTE", () => this.retry());
+    [this.menuButton, this.menuLabel] = addFailureButton(centerX + buttonWidth / 2 + 12, "VOLTAR AO MENU", () => this.returnToMenu());
     this.renderProgress(0);
-    this.input.on("pointerdown", () => { if (this.failed) this.retry(); });
     this.launchDestination();
   }
 
@@ -139,11 +160,16 @@ export class LoadingScene extends Phaser.Scene {
       if (!this.failed) this.renderProgress(progress);
     };
     const onLoadError = (file: Phaser.Loader.File): void => {
+      if (this.failed) return;
       this.failed = true;
       this.failedAsset = file?.key ?? "asset desconhecido";
       this.statusText
-        .setText(`FALHA AO CARREGAR: ${this.failedAsset}\nENTER / A tentar novamente   ·   ESC / B menu`)
+        .setText(`FALHA AO CARREGAR: ${this.failedAsset}`)
         .setColor("#FF8299");
+      this.retryButton?.setVisible(true).setInteractive({ useHandCursor: true });
+      this.menuButton?.setVisible(true).setInteractive({ useHandCursor: true });
+      this.retryLabel?.setVisible(true);
+      this.menuLabel?.setVisible(true);
     };
     const onCreated = (): void => {
       this.scene.pause(this.data$.nextScene);
@@ -192,11 +218,19 @@ export class LoadingScene extends Phaser.Scene {
   }
 
   private retry(): void {
+    if (!this.failed || this.retryInProgress) return;
+    this.retryInProgress = true;
+    this.retryButton?.disableInteractive();
+    this.menuButton?.disableInteractive();
     this.scene.stop(this.data$.nextScene);
     this.scene.restart(this.data$);
   }
 
   private returnToMenu(): void {
+    if (!this.failed || this.retryInProgress) return;
+    this.retryInProgress = true;
+    this.retryButton?.disableInteractive();
+    this.menuButton?.disableInteractive();
     if (this.targetScene) this.scene.stop(this.data$.nextScene);
     this.scene.start("MenuScene");
   }

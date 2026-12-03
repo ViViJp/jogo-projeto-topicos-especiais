@@ -208,6 +208,7 @@ export class MultiplayerScene extends Phaser.Scene {
   private checkpointReached = false;
   private checkpointsReached = 0;
   private quitConfirmUntil = 0;
+  private portraitPhysicsPaused = false;
   private rematchAllowedAt = Number.POSITIVE_INFINITY;
   private rematchBusy = false;
   private rematchInvite: string | null = null;
@@ -372,6 +373,7 @@ export class MultiplayerScene extends Phaser.Scene {
     this.scale.on(Phaser.Scale.Events.RESIZE, this.handleViewportResize);
     this.input$ = new InputManager(this);
     this.resetSessionState();
+    document.documentElement.dataset.orientationContext = "multiplayer";
     if (this.rematchInvite || this.rematchMatchId) {
       // Revanche: o convite e a partida da URL são da rodada anterior.
       this.inviteCode = "";
@@ -381,6 +383,8 @@ export class MultiplayerScene extends Phaser.Scene {
     void this.prepareAuthenticatedMatch();
 
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      document.documentElement.dataset.orientationContext = "campaign";
+      if (this.portraitPhysicsPaused) this.physics.world.resume();
       mobileControls.hide();
       this.events.off(
         Phaser.Scenes.Events.POST_UPDATE,
@@ -409,10 +413,22 @@ export class MultiplayerScene extends Phaser.Scene {
   }
 
   update(time: number, delta: number): void {
-    // Em corrida só ESC/START saem (o B do controle é o slide) e pedem
-    // confirmação: quem sai fica sem classificação.
+    // Em corrida só ESC/START/SAIR abandonam (o B do controle é o slide).
+    // Retrato bloqueia a ação, mas não suspende presença nem relógio: se o
+    // prazo terminar, vale o DNF normal; abandono exige confirmação explícita.
     const inRace = this.phase === "countdown" || this.phase === "racing";
-    mobileControls.show(inRace ? "gameplay" : "dialog");
+    mobileControls.show(inRace ? "multiplayer" : "dialog");
+    const portrait = mobileControls.isOrientationBlocked();
+    if (portrait !== this.portraitPhysicsPaused) {
+      this.portraitPhysicsPaused = portrait;
+      if (portrait) {
+        this.player?.sprite.setVelocity(0, 0);
+        this.physics.world.pause();
+        this.quitConfirmUntil = 0;
+      } else {
+        this.physics.world.resume();
+      }
+    }
     if (inRace ? this.input$.isPauseJustDown() : this.input$.isCancelJustDown()) {
       if (!inRace || time < this.quitConfirmUntil) {
         this.backToMenu();
@@ -420,7 +436,7 @@ export class MultiplayerScene extends Phaser.Scene {
         return;
       }
       this.quitConfirmUntil = time + QUIT_CONFIRM_WINDOW_MS;
-      this.flashRaceMessage("ESC / START DE NOVO PARA DESISTIR");
+      this.flashRaceMessage(isMobileViewport() ? "TOQUE SAIR DE NOVO PARA DESISTIR" : "ESC / START DE NOVO PARA DESISTIR");
     }
 
     if (this.phase === "finished" && time >= this.rematchAllowedAt && this.input$.isConfirmJustDown()) {
@@ -454,7 +470,7 @@ export class MultiplayerScene extends Phaser.Scene {
 
     if (this.phase === "racing") {
       this.checkFinishDeadline();
-      if (this.phase === "racing" && !this.localSettled() && !this.respawning) {
+      if (this.phase === "racing" && !portrait && !this.localSettled() && !this.respawning) {
         this.player?.update(delta);
         if (this.player && this.runtime) this.runtime.update(this.player);
       }
@@ -478,6 +494,7 @@ export class MultiplayerScene extends Phaser.Scene {
   }
 
   private resetSessionState(): void {
+    this.portraitPhysicsPaused = false;
     this.localPeerId = createPeerId();
     this.roomId = "";
     this.lobbyPeers.clear();

@@ -1,20 +1,22 @@
 import type { GameAction } from "../config/Controls";
 import type { AbilityState } from "./AbilityState";
 
-type MobileMode = "hidden" | "gameplay" | "paused" | "navigation" | "dialog";
+type MobileMode = "hidden" | "gameplay" | "multiplayer" | "paused" | "navigation" | "dialog";
 
 /** Botões HTML ficam fora do canvas para preservar o tamanho físico no celular. */
-class MobileControls {
+export class MobileControls {
   private readonly root = typeof document === "undefined" ? null : document.getElementById("mobile-controls");
   private readonly held = new Map<GameAction, Set<number>>();
   private readonly justPressed = new Set<GameAction>();
   private mode: MobileMode = "hidden";
+  private orientationBlocked = false;
 
   constructor() {
     this.root?.querySelectorAll<HTMLButtonElement>("button[data-action]").forEach((button) => {
       const action = button.dataset.action as GameAction;
       button.addEventListener("pointerdown", (event) => {
         event.preventDefault();
+        if (this.orientationBlocked || this.mode === "hidden" || button.dataset.available === "false") return;
         button.setPointerCapture(event.pointerId);
         const pointers = this.held.get(action) ?? new Set<number>();
         if (pointers.size === 0) this.justPressed.add(action);
@@ -71,10 +73,11 @@ class MobileControls {
   }
 
   isDown(action: GameAction): boolean {
-    return this.held.has(action);
+    return !this.orientationBlocked && this.held.has(action);
   }
 
   consumeJustDown(action: GameAction): boolean {
+    if (this.orientationBlocked) return false;
     if (!this.justPressed.has(action)) return false;
     this.justPressed.delete(action);
     return true;
@@ -86,6 +89,16 @@ class MobileControls {
 
   releaseAll(): void {
     this.clear();
+  }
+
+  setOrientationBlocked(blocked: boolean): void {
+    if (this.orientationBlocked === blocked) return;
+    this.orientationBlocked = blocked;
+    this.clear();
+  }
+
+  isOrientationBlocked(): boolean {
+    return this.orientationBlocked;
   }
 
   private clear(): void {
