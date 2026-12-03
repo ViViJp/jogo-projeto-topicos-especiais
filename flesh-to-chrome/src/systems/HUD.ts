@@ -1,4 +1,5 @@
 import Phaser from "phaser";
+import { isMobileViewport } from "./MobileControls";
 
 /**
  * HUD - GDD seção 14.4:
@@ -124,6 +125,7 @@ export class HUD {
   private readonly handleResize = (): void => {
     this.promptText.setX(this.scene.scale.width / 2);
     this.dashBattery.setX(this.scene.scale.width - 170);
+    this.dashBattery.setY(isMobileViewport() ? 240 : 20);
   };
 
   private readonly handleSceneShutdown = (): void => {

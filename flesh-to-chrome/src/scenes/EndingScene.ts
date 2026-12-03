@@ -1,5 +1,6 @@
 import Phaser from "phaser";
 import { InputManager } from "../systems/InputManager";
+import { isMobileViewport } from "../systems/MobileControls";
 import { SaveState } from "../systems/SaveState";
 import { AudioManager, SFX, bgmForEnding } from "../systems/AudioManager";
 import { startLoadingTransition } from "../systems/SceneTransition";
@@ -122,9 +123,10 @@ export class EndingScene extends Phaser.Scene {
     const width = this.scale.width;
     const height = this.scale.height;
     const centerX = width / 2;
+    const mobile = isMobileViewport();
     const panelHeight = Math.min(610, height - 110);
     const panelTop = (height - panelHeight) / 2;
-    const visualY = panelTop + 195;
+    const visualY = panelTop + (mobile ? 140 : 195);
     this.cameras.main.setBackgroundColor(0x05050a);
     AudioManager.playBgm(this, bgmForEnding(this.ending), 0.28);
     this.input$ = new InputManager(this);
@@ -141,23 +143,23 @@ export class EndingScene extends Phaser.Scene {
     }).setOrigin(0.5);
 
     this.chromeIllustration = this.add.image(centerX, visualY, CHROME_EPILOGUE_KEY)
-      .setDisplaySize(480, 270)
+      .setDisplaySize(mobile ? 340 : 480, mobile ? 190 : 270)
       .setVisible(this.ending === "chrome");
     this.chromeIllustration.texture.setFilter(Phaser.Textures.FilterMode.LINEAR);
     const firstEndingKey = this.ending === "flesh"
       ? FLESH_EPILOGUE_KEYS[0]
       : HOLLOW_EPILOGUE_KEYS[0];
     this.endingIllustration = this.add.image(centerX, visualY, firstEndingKey)
-      .setDisplaySize(480, 270)
+      .setDisplaySize(mobile ? 340 : 480, mobile ? 190 : 270)
       .setVisible(this.ending !== "chrome");
     this.endingIllustration.texture.setFilter(Phaser.Textures.FilterMode.LINEAR);
-    this.title = this.add.text(centerX, panelTop + 355, "", {
+    this.title = this.add.text(centerX, panelTop + (mobile ? 265 : 355), "", {
       fontFamily: "Courier New, monospace",
       fontSize: "30px",
       color: "#7CFCEA",
       align: "center",
     }).setOrigin(0.5);
-    this.body = this.add.text(centerX, panelTop + 450, "", {
+    this.body = this.add.text(centerX, panelTop + (mobile ? 365 : 450), "", {
       fontFamily: "Courier New, monospace",
       fontSize: "20px",
       color: "#e8ecff",
@@ -170,7 +172,7 @@ export class EndingScene extends Phaser.Scene {
       fontSize: "14px",
       color: "#565f80",
     }).setOrigin(0.5);
-    const prompt = this.add.text(centerX, height - 45, "ENTER / A para continuar", {
+    const prompt = this.add.text(centerX, height - 45, mobile ? "TOQUE PARA CONTINUAR" : "ENTER / A para continuar", {
       fontFamily: "Courier New, monospace",
       fontSize: "16px",
       color: "#8892b0",

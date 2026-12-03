@@ -1,6 +1,6 @@
 import Phaser from "phaser";
-import { SCREEN_HEIGHT, SCREEN_WIDTH } from "../config/GameConfig";
 import { InputManager } from "../systems/InputManager";
+import { mobileControls, isMobileViewport } from "../systems/MobileControls";
 import { CloudSession } from "../network/CloudSession";
 import { MatchHistoryItem, MatchService } from "../network/MatchService";
 import { appendHistory, historyVerdict } from "../network/match-labels";
@@ -33,18 +33,21 @@ export class MatchHistoryScene extends Phaser.Scene {
     this.loading = false;
     const generation = ++this.loadGeneration;
     this.input$ = new InputManager(this);
+    mobileControls.show("navigation");
     this.cameras.main.setBackgroundColor(0x05050a);
-    this.add.text(SCREEN_WIDTH / 2, 70, "HISTÓRICO MULTIPLAYER", {
+    this.add.text(this.scale.width / 2, 70, "HISTÓRICO MULTIPLAYER", {
       fontFamily: "Courier New, monospace", fontSize: "38px", color: "#7CFCEA",
     }).setOrigin(0.5);
-    this.status = this.add.text(SCREEN_WIDTH / 2, 140, "Consultando partidas...", {
+    this.status = this.add.text(this.scale.width / 2, 140, "Consultando partidas...", {
       fontFamily: "Courier New, monospace", fontSize: "18px", color: "#FFD37C",
       align: "center", wordWrap: { width: 1000 },
     }).setOrigin(0.5, 0);
-    this.hint = this.add.text(SCREEN_WIDTH / 2, SCREEN_HEIGHT - 40, "ESC / B: voltar", {
+    this.hint = this.add.text(this.scale.width / 2, this.scale.height - (isMobileViewport() ? 105 : 40), "ESC / B: voltar", {
       fontFamily: "Courier New, monospace", fontSize: "16px", color: "#8892b0",
     }).setOrigin(0.5);
+    if (isMobileViewport()) this.hint.setVisible(false);
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      mobileControls.hide();
       this.loadGeneration += 1;
     });
     void this.loadPage(generation, null);

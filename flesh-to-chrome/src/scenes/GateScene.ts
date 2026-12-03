@@ -1,5 +1,6 @@
 import Phaser from "phaser";
 import { InputManager } from "../systems/InputManager";
+import { isMobileViewport } from "../systems/MobileControls";
 import { SaveState } from "../systems/SaveState";
 import { AudioManager, BGM, SFX } from "../systems/AudioManager";
 import { startLoadingTransition } from "../systems/SceneTransition";
@@ -69,8 +70,10 @@ export class GateScene extends Phaser.Scene {
 
     this.createChoice("chrome", centerX - choiceOffsetX, "CHROME", "Aceitar a conversão completa");
     this.createChoice("flesh", centerX + choiceOffsetX, "FLESH", "Recusar e iniciar a descida");
-    const controlsHelp = "← → / DIRECIONAL escolher   ENTER / A confirmar";
-    this.add.text(centerX, height - 42, controlsHelp, {
+    const controlsHelp = isMobileViewport()
+      ? "TOQUE NA ESCOLHA"
+      : "← → / DIRECIONAL escolher   ENTER / A confirmar";
+    this.add.text(centerX, height - (isMobileViewport() ? 18 : 42), controlsHelp, {
       fontFamily: "Courier New, monospace",
       fontSize: "15px",
       color: "#565f80",
@@ -96,7 +99,7 @@ export class GateScene extends Phaser.Scene {
   }
 
   private createChoice(choice: GateChoice, x: number, title: string, subtitle: string): void {
-    const text = this.add.text(x, 545, `${title}\n${subtitle}`, {
+    const text = this.add.text(x, isMobileViewport() ? 515 : 545, `${title}\n${subtitle}`, {
       fontFamily: "Courier New, monospace",
       fontSize: "22px",
       color: "#e8ecff",

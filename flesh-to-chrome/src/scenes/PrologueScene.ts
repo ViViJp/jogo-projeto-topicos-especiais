@@ -6,6 +6,7 @@ import {
   queuePrologueAssets,
 } from "../objects/PrologueAssets";
 import { InputManager } from "../systems/InputManager";
+import { isMobileViewport } from "../systems/MobileControls";
 import { AudioManager, BGM, SFX } from "../systems/AudioManager";
 import type { GameSceneData } from "./GameScene";
 import { startLoadingTransition } from "../systems/SceneTransition";
@@ -67,6 +68,7 @@ export class PrologueScene extends Phaser.Scene {
     const width = this.scale.width;
     const height = this.scale.height;
     const centerX = width / 2;
+    const mobile = isMobileViewport();
     const panelWidth = Math.min(1120, width - 80);
     const panelHeight = Math.min(610, height - 90);
     const panelTop = (height - panelHeight) / 2;
@@ -86,23 +88,23 @@ export class PrologueScene extends Phaser.Scene {
       letterSpacing: 5,
     }).setOrigin(0.5);
 
-    this.image = this.add.image(centerX, panelTop + 190, PROLOGUE_FAMILY_KEY);
-    this.imageCaption = this.add.text(centerX, panelTop + 335, "", {
+    this.image = this.add.image(centerX, panelTop + (mobile ? 132 : 190), PROLOGUE_FAMILY_KEY);
+    this.imageCaption = this.add.text(centerX, panelTop + (mobile ? 230 : 335), "", {
       fontFamily: "Courier New, monospace",
       fontSize: "14px",
       color: "#7CFCEA",
       backgroundColor: "#080812dd",
       padding: { x: 8, y: 4 },
     }).setOrigin(0.5);
-    this.title = this.add.text(centerX, panelTop + 385, "", {
+    this.title = this.add.text(centerX, panelTop + (mobile ? 278 : 385), "", {
       fontFamily: "Courier New, monospace",
       fontSize: "24px",
       color: "#FFD37C",
       align: "center",
     }).setOrigin(0.5);
-    this.body = this.add.text(centerX, panelTop + 480, "", {
+    this.body = this.add.text(centerX, panelTop + (mobile ? 382 : 480), "", {
       fontFamily: "Courier New, monospace",
-      fontSize: "18px",
+      fontSize: mobile ? "19px" : "18px",
       color: "#e8ecff",
       align: "center",
       lineSpacing: 8,
@@ -118,6 +120,7 @@ export class PrologueScene extends Phaser.Scene {
       fontSize: "16px",
       color: "#8892b0",
     }).setOrigin(0.5);
+    if (mobile) promptText.setText("TOQUE PARA CONTINUAR");
     this.tweens.add({ targets: promptText, alpha: 0.35, yoyo: true, repeat: -1, duration: 700 });
 
     this.renderPage();
@@ -135,7 +138,7 @@ export class PrologueScene extends Phaser.Scene {
     const texture = this.image.texture;
     texture.setFilter(Phaser.Textures.FilterMode.NEAREST);
     const source = texture.getSourceImage() as HTMLImageElement;
-    const scale = Math.min(620 / source.width, 260 / source.height);
+    const scale = Math.min(620 / source.width, (isMobileViewport() ? 165 : 260) / source.height);
     this.image.setScale(scale);
     this.imageCaption.setText(page.imageCaption);
     this.title.setText(page.title);

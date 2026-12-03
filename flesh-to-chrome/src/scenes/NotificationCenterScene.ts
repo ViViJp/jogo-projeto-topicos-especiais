@@ -1,6 +1,6 @@
 import Phaser from "phaser";
-import { SCREEN_HEIGHT, SCREEN_WIDTH } from "../config/GameConfig";
 import { InputManager } from "../systems/InputManager";
+import { mobileControls, isMobileViewport } from "../systems/MobileControls";
 import {
   GameNotification,
   NotificationPreferences,
@@ -22,7 +22,7 @@ export class NotificationCenterScene extends Phaser.Scene {
   private emptyHops = 0;
   private migrating = false;
   private searchPaused = false;
-  private readonly pageSize = 8;
+  private readonly pageSize = isMobileViewport() ? 5 : 8;
   private ready = false;
   private lines: Phaser.GameObjects.Text[] = [];
   private status?: Phaser.GameObjects.Text;
@@ -53,18 +53,21 @@ export class NotificationCenterScene extends Phaser.Scene {
     this.lines = [];
     const generation = ++this.loadGeneration;
     this.input$ = new InputManager(this);
+    mobileControls.show("navigation");
     this.cameras.main.setBackgroundColor(0x05050a);
-    this.add.text(SCREEN_WIDTH / 2, 58, "CENTRAL DE NOTIFICAÇÕES", {
+    this.add.text(this.scale.width / 2, 58, "CENTRAL DE NOTIFICAÇÕES", {
       fontFamily: "Courier New, monospace", fontSize: "36px", color: "#7CFCEA",
     }).setOrigin(0.5);
-    this.status = this.add.text(SCREEN_WIDTH / 2, 105, "Carregando...", {
+    this.status = this.add.text(this.scale.width / 2, 105, "Carregando...", {
       fontFamily: "Courier New, monospace", fontSize: "16px", color: "#FFD37C",
     }).setOrigin(0.5);
-    this.add.text(SCREEN_WIDTH / 2, SCREEN_HEIGHT - 35,
+    const help = this.add.text(this.scale.width / 2, this.scale.height - (isMobileViewport() ? 100 : 35),
       "↑↓ selecionar  •  ENTER / A confirmar  •  ESC / B voltar", {
         fontFamily: "Courier New, monospace", fontSize: "14px", color: "#8892b0",
       }).setOrigin(0.5);
+    if (isMobileViewport()) help.setVisible(false);
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      mobileControls.hide();
       this.loadGeneration += 1;
       this.ready = false;
       this.items = [];

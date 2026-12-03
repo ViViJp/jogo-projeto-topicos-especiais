@@ -120,6 +120,7 @@ export class LoadingScene extends Phaser.Scene {
       wordWrap: { width: panelWidth - 70 },
     }).setOrigin(0.5);
     this.renderProgress(0);
+    this.input.on("pointerdown", () => { if (this.failed) this.retry(); });
     this.launchDestination();
   }
 

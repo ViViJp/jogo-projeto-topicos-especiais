@@ -2,6 +2,7 @@ import Phaser from "phaser";
 import { MenuBackdrop, drawTechPanel, preloadMenuBackdrop } from "../objects/MenuBackdrop";
 import { AudioManager, SFX, bgmForEnding } from "../systems/AudioManager";
 import { InputManager } from "../systems/InputManager";
+import { isMobileViewport } from "../systems/MobileControls";
 
 type EndingKind = "chrome" | "flesh" | "hollow";
 
@@ -64,6 +65,7 @@ export class FeedbackScene extends Phaser.Scene {
     const width = this.scale.width;
     const height = this.scale.height;
     const centerX = width / 2;
+    const mobile = isMobileViewport();
     const panelWidth = Math.min(1_152, width - 64);
     const panelHeight = Math.min(620, height - 48);
     const panelX = centerX - panelWidth / 2;
@@ -173,12 +175,13 @@ export class FeedbackScene extends Phaser.Scene {
         wordWrap: { width: rightWidth },
       },
     ).setDepth(7).setAlpha(0);
+    if (mobile) voluntary.setVisible(false);
 
     this.options = [
       { label: "ABRIR FORMULÁRIO", action: () => this.openForm() },
       { label: "VOLTAR AO MENU", action: () => this.returnToMenu() },
     ];
-    const buttonY = contentTop + 330;
+    const buttonY = mobile ? panelY + panelHeight - 135 : contentTop + 330;
     this.options.forEach((option, index) => {
       const y = buttonY + index * 58;
       const panel = drawTechPanel(this, rightX, y, rightWidth, 48, 6, 0x36e2ff);
@@ -201,16 +204,17 @@ export class FeedbackScene extends Phaser.Scene {
     });
     this.select(0, false);
 
-    this.add.text(
+    const footer = this.add.text(
       rightX,
       panelY + panelHeight - 30,
-      "ENTER / A confirmar   ·   ESC / B voltar",
+      mobile ? "TOQUE PARA ESCOLHER" : "ENTER / A confirmar   ·   ESC / B voltar",
       {
         fontFamily: "Courier New, monospace",
         fontSize: "12px",
         color: "#8D96AD",
       },
     ).setDepth(7);
+    if (mobile) footer.setVisible(false);
 
     [title, endingLabel, opinionTitle, cityTitle, message, voluntary].forEach((object, index) => {
       this.tweens.add({
