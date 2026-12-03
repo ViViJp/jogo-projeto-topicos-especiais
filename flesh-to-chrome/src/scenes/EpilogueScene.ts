@@ -74,19 +74,21 @@ export class EpilogueScene extends Phaser.Scene {
       : `Ainda carregando ${bodyStage} implante(s), Alex chega a porta.\nA distancia que resta nao pode ser atravessada correndo.`, {
       fontFamily: "Courier New, monospace", fontSize: "21px", color: "#e8ecff", align: "center", lineSpacing: 9,
     }).setOrigin(0.5);
-    this.add.text(centerX, height - 48, "ENTER / A para concluir", {
+    this.add.text(centerX, height - 48, "TOQUE / ENTER para concluir", {
       fontFamily: "Courier New, monospace", fontSize: "16px", color: "#8d96ad",
     }).setOrigin(0.5);
+    this.input.on("pointerdown", () => this.finish());
   }
 
   update(): void {
-    if (!this.leaving && this.input$.isConfirmJustDown()) {
-      AudioManager.playSfx(this, SFX.uiConfirm, { volume: 0.34 });
-      this.leaving = true;
-      startLoadingTransition(this, "EndingScene", {
-        ending: this.data$.ending,
-      });
-    }
+    if (this.input$.isConfirmJustDown()) this.finish();
     this.input$.postUpdate();
+  }
+
+  private finish(): void {
+    if (this.leaving) return;
+    AudioManager.playSfx(this, SFX.uiConfirm, { volume: 0.34 });
+    this.leaving = true;
+    startLoadingTransition(this, "EndingScene", { ending: this.data$.ending });
   }
 }

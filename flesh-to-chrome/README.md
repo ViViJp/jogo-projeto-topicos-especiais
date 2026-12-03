@@ -308,6 +308,8 @@ de playtest manual e o estado de cada mecânica ficam em
 | Confirmar | Enter | A |
 | Cancelar em menus | Esc | B ou Select |
 
+No celular, use a tela deitada. O modo retrato mostra um aviso para girar o aparelho e pausa a partida até voltar ao modo paisagem. Durante a fase, os botões de toque ficam sobre o jogo: **PULAR**, **SLIDE** (segure para continuar deslizando), **ATACAR**, **SCAN**, **DASH** e **Ⅱ** para pausar. Menus e diálogos aceitam toque; nas telas de histórico, notificações e multiplayer, use os botões de navegação exibidos na tela.
+
 ## Arquitetura
 
 ```

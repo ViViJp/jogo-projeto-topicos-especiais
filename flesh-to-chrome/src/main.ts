@@ -17,12 +17,13 @@ import { FeedbackScene } from "./scenes/FeedbackScene";
 import { LoadingScene } from "./scenes/LoadingScene";
 import { MatchHistoryScene } from "./scenes/MatchHistoryScene";
 import { NotificationCenterScene } from "./scenes/NotificationCenterScene";
+import { isMobileViewport, mobileControls } from "./systems/MobileControls";
 
 const config: Phaser.Types.Core.GameConfig = {
   type: Phaser.AUTO,
   parent: "game-root",
   width: SCREEN_WIDTH,
-  height: SCREEN_HEIGHT,
+  height: isMobileViewport() ? 600 : SCREEN_HEIGHT,
   backgroundColor: "#05050a",
   scale: {
     // EXPAND preserva a proporção e a altura lógica de 720 px, mas amplia
@@ -99,4 +100,22 @@ const config: Phaser.Types.Core.GameConfig = {
   ],
 };
 
-new Phaser.Game(config);
+let game: Phaser.Game | undefined;
+let portrait = false;
+
+function syncOrientation(): void {
+  const shouldPause = window.matchMedia("(pointer: coarse) and (orientation: portrait)").matches;
+  if (!game && !shouldPause) game = new Phaser.Game(config);
+  if (!game || shouldPause === portrait) return;
+  portrait = shouldPause;
+  if (portrait) {
+    mobileControls.releaseAll();
+    game.loop.sleep();
+  } else {
+    game.loop.wake(true);
+  }
+}
+
+window.addEventListener("resize", syncOrientation);
+window.addEventListener("orientationchange", syncOrientation);
+syncOrientation();

@@ -7,6 +7,7 @@ import {
 import { drawTechPanel } from "../objects/MenuBackdrop";
 import { AbilityState } from "../systems/AbilityState";
 import { InputManager } from "../systems/InputManager";
+import { isMobileViewport } from "../systems/MobileControls";
 import { SaveState } from "../systems/SaveState";
 import {
   ALEX_ARMS_TEXTURE_KEY,
@@ -210,12 +211,12 @@ export class ClinicScene extends Phaser.Scene {
     }).setOrigin(0.5).setDepth(4);
 
     const dialogueX = centerX - Math.min(220, width * 0.17);
-    this.speakerText = this.add.text(dialogueX, 455, "", {
+    this.speakerText = this.add.text(dialogueX, isMobileViewport() ? 375 : 455, "", {
       fontFamily: "Courier New, monospace",
       fontSize: "18px",
       color: "#7CFCEA",
     });
-    this.dialogueText = this.add.text(dialogueX, 490, "", {
+    this.dialogueText = this.add.text(dialogueX, isMobileViewport() ? 410 : 490, "", {
       fontFamily: "Courier New, monospace",
       fontSize: "20px",
       color: "#e8ecff",
@@ -232,7 +233,7 @@ export class ClinicScene extends Phaser.Scene {
       fontSize: "14px",
       color: "#FFD37C",
     }).setOrigin(0.5).setDepth(4);
-    this.promptText = this.add.text(centerX, height - 55, "ENTER / A para continuar", {
+    this.promptText = this.add.text(centerX, height - 55, isMobileViewport() ? "TOQUE PARA CONTINUAR" : "ENTER / A para continuar", {
       fontFamily: "Courier New, monospace",
       fontSize: "16px",
       color: "#8892b0",
@@ -286,6 +287,10 @@ export class ClinicScene extends Phaser.Scene {
     this.speakerText.setVisible(false);
     this.dialogueText.setVisible(false);
     this.promptText.setVisible(false);
+    if (isMobileViewport()) {
+      this.showMobileImplantTutorial(tutorial, centerX, width, height);
+      return;
+    }
     drawTechPanel(this, panelX, panelY, panelWidth, panelHeight, 6, 0x36e2ff);
 
     this.add.text(centerX, panelY + 34, "NOVO IMPLANTE INSTALADO", {
@@ -340,6 +345,37 @@ export class ClinicScene extends Phaser.Scene {
     }).setOrigin(0.5).setDepth(8).setInteractive({ useHandCursor: true })
       .on("pointerover", function (this: Phaser.GameObjects.Text) { this.setColor("#ffffff"); })
       .on("pointerout", function (this: Phaser.GameObjects.Text) { this.setColor("#FFD37C"); })
+      .on("pointerdown", () => this.advance());
+  }
+
+  private showMobileImplantTutorial(tutorial: ImplantTutorial, centerX: number, width: number, height: number): void {
+    const panelWidth = Math.min(900, width - 48);
+    drawTechPanel(this, centerX - panelWidth / 2, 115, panelWidth, height - 135, 6, 0x36e2ff);
+    this.add.text(centerX, 147, "NOVO IMPLANTE INSTALADO", {
+      fontFamily: "Courier New, monospace", fontSize: "29px", color: "#7CFCEA",
+    }).setOrigin(0.5).setDepth(7);
+    this.add.text(centerX, 192, tutorial.implantName, {
+      fontFamily: "Courier New, monospace", fontSize: "23px", color: "#FFD37C",
+    }).setOrigin(0.5).setDepth(7);
+    const textureKey = this.tutorialTextureKey();
+    ensureAlexCoreAnimations(this, textureKey);
+    this.tutorialSprite = this.add.sprite(centerX, 310, textureKey)
+      .setOrigin(0.5, 1).setScale(1.4).setDepth(8);
+    this.tutorialSprite.play(alexRunAnimationKey(textureKey));
+    this.add.text(centerX, 342, `HABILIDADE: ${tutorial.abilityName}`, {
+      fontFamily: "Courier New, monospace", fontSize: "21px", color: "#e8ecff",
+    }).setOrigin(0.5).setDepth(7);
+    this.add.text(centerX, 388, tutorial.description, {
+      fontFamily: "Courier New, monospace", fontSize: "18px", color: "#c8cfe8",
+      align: "center", wordWrap: { width: panelWidth - 80 },
+    }).setOrigin(0.5, 0).setDepth(7);
+    this.add.text(centerX, 454, `TOQUE EM ${tutorial.action.toUpperCase()} DURANTE A FASE`, {
+      fontFamily: "Courier New, monospace", fontSize: "17px", color: "#7CFCEA",
+    }).setOrigin(0.5).setDepth(7);
+    this.add.text(centerX, height - 75, "CONTINUAR ▶", {
+      fontFamily: "Courier New, monospace", fontSize: "21px", color: "#FFD37C",
+      backgroundColor: "#12303c", padding: { x: 40, y: 18 },
+    }).setOrigin(0.5).setDepth(8).setInteractive({ useHandCursor: true })
       .on("pointerdown", () => this.advance());
   }
 

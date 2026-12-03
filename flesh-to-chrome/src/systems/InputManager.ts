@@ -1,5 +1,6 @@
 import Phaser from "phaser";
 import { KEY_BINDINGS, GameAction, getGamepadBindings } from "../config/Controls";
+import { mobileControls } from "./MobileControls";
 
 /**
  * Traduz teclado, mouse e controles conectados em ações do jogo,
@@ -15,6 +16,7 @@ export class InputManager {
   private attackPointerJustDown = false;
 
   constructor(scene: Phaser.Scene) {
+    mobileControls.clearTransient();
     this.gamepads = scene.input.gamepad;
     const keyboard = scene.input.keyboard;
     if (keyboard) {
@@ -39,13 +41,13 @@ export class InputManager {
   private anyJustDown(action: GameAction): boolean {
     const keys = this.keys[action];
     const viaKeyboard = keys?.some((key) => Phaser.Input.Keyboard.JustDown(key)) ?? false;
-    return viaKeyboard || this.isGamepadJustDown(action);
+    return viaKeyboard || this.isGamepadJustDown(action) || mobileControls.consumeJustDown(action);
   }
 
   private anyIsDown(action: GameAction): boolean {
     const keys = this.keys[action];
     const viaKeyboard = keys?.some((key) => key.isDown) ?? false;
-    return viaKeyboard || this.isGamepadActionDown(action);
+    return viaKeyboard || this.isGamepadActionDown(action) || mobileControls.isDown(action);
   }
 
   private connectedGamepads(): Phaser.Input.Gamepad.Gamepad[] {
@@ -155,5 +157,6 @@ export class InputManager {
     this.snapshotGamepadState();
     this.consumedGamepadActions.clear();
     this.attackPointerJustDown = false;
+    mobileControls.clearTransient();
   }
 }

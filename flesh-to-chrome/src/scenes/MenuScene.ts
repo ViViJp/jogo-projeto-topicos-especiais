@@ -2,6 +2,7 @@ import Phaser from "phaser";
 import { MenuBackdrop, drawTechPanel, preloadMenuBackdrop } from "../objects/MenuBackdrop";
 import { AudioManager, BGM, SFX } from "../systems/AudioManager";
 import { InputManager } from "../systems/InputManager";
+import { isMobileViewport } from "../systems/MobileControls";
 import { CampaignSyncState, CloudSession } from "../network/CloudSession";
 import { MatchResultSync } from "../network/MatchResultSync";
 import { SaveState, SaveData } from "../systems/SaveState";
@@ -21,6 +22,7 @@ export class MenuScene extends Phaser.Scene {
   private selectedIndex = 0;
   private confirmVisible = false;
   private confirmText?: Phaser.GameObjects.Text;
+  private confirmCancelText?: Phaser.GameObjects.Text;
   private confirmPanel?: Phaser.GameObjects.Graphics;
   private menuHint?: Phaser.GameObjects.Text;
   private hasSave = false;
@@ -49,16 +51,18 @@ export class MenuScene extends Phaser.Scene {
   create(): void {
     const width = this.scale.width;
     const height = this.scale.height;
+    const mobile = isMobileViewport();
     this.panelX = Math.max(48, (width - 1_440) / 2 + 48);
-    this.panelY = Math.max(196, height * 0.27);
-    this.panelWidth = Math.min(500, width - this.panelX - 48);
-    this.panelHeight = height - this.panelY - 62;
+    this.panelY = mobile ? 130 : Math.max(196, height * 0.27);
+    this.panelWidth = Math.min(mobile ? 620 : 500, width - this.panelX - 48);
+    this.panelHeight = height - this.panelY - (mobile ? 45 : 62);
 
     this.optionTexts = [];
     this.options = [];
     this.selectedIndex = 0;
     this.confirmVisible = false;
     this.confirmText = undefined;
+    this.confirmCancelText = undefined;
     this.confirmPanel = undefined;
     this.mode = "main";
     this.ready = false;
@@ -74,14 +78,14 @@ export class MenuScene extends Phaser.Scene {
     AudioManager.playBgm(this, BGM.menu, 0.28);
     this.input$ = new InputManager(this);
 
-    this.add.text(this.panelX, 58, "FLESH TO CHROME", {
+    this.add.text(this.panelX, mobile ? 20 : 58, "FLESH TO CHROME", {
       fontFamily: "Courier New, monospace",
-      fontSize: "58px",
+      fontSize: mobile ? "48px" : "58px",
       color: "#7CFCEA",
       letterSpacing: 3,
     }).setDepth(6).setShadow(0, 0, "#36e2ff", 10, true, true);
 
-    this.add.text(this.panelX + 3, 128, "GLITCH CITY // SISTEMA DE ASCENSÃO", {
+    this.add.text(this.panelX + 3, mobile ? 85 : 128, "GLITCH CITY // SISTEMA DE ASCENSÃO", {
       fontFamily: "Courier New, monospace",
       fontSize: "18px",
       color: "#a8b5ce",
@@ -98,7 +102,7 @@ export class MenuScene extends Phaser.Scene {
     }).setDepth(6);
     this.statusText = this.add.text(this.panelX + 28, this.panelY + 53, "Conectando...", {
       fontFamily: "Courier New, monospace",
-      fontSize: "13px",
+      fontSize: mobile ? "16px" : "13px",
       color: "#a8b5ce",
       wordWrap: { width: this.panelWidth - 56 },
     }).setDepth(6);
@@ -118,7 +122,7 @@ export class MenuScene extends Phaser.Scene {
       "↑↓ / W S navegar   ENTER / A confirmar   ESC / B voltar",
       {
         fontFamily: "Courier New, monospace",
-        fontSize: "13px",
+        fontSize: mobile ? "16px" : "13px",
         color: "#8d96ad",
       },
     ).setOrigin(0.5).setDepth(6);
@@ -163,9 +167,11 @@ export class MenuScene extends Phaser.Scene {
     this.options.forEach((option, index) => {
       const text = this.add.text(this.panelX + 28, startY + index * spacing, option.label, {
         fontFamily: "Courier New, monospace",
-        fontSize: "23px",
+        fontSize: isMobileViewport() ? "22px" : "23px",
         color: "#e8ecff",
-      }).setOrigin(0, 0.5).setDepth(6).setInteractive({ useHandCursor: true })
+      });
+      if (isMobileViewport()) text.setPadding(8, 5);
+      text.setOrigin(0, 0.5).setDepth(6).setInteractive({ useHandCursor: true })
         .on("pointerover", () => this.setSelected(index))
         .on("pointerdown", () => {
           this.setSelected(index);
@@ -602,6 +608,19 @@ export class MenuScene extends Phaser.Scene {
     const x = this.panelX + 16;
     const y = this.panelY + this.panelHeight - 104;
     this.confirmPanel = drawTechPanel(this, x, y, this.panelWidth - 32, 84, 8, 0xff718f);
+    if (isMobileViewport()) {
+      this.confirmText = this.add.text(this.panelX + this.panelWidth * 0.32, y + 42, "SUBSTITUIR SAVE?\nCONFIRMAR", {
+        fontFamily: "Courier New, monospace", fontSize: "18px", color: "#ff8a8a", align: "center",
+        padding: { x: 15, y: 8 },
+      }).setOrigin(0.5).setDepth(9).setInteractive({ useHandCursor: true })
+        .on("pointerdown", () => this.confirmNewGame());
+      this.confirmCancelText = this.add.text(this.panelX + this.panelWidth * 0.72, y + 42, "CANCELAR", {
+        fontFamily: "Courier New, monospace", fontSize: "18px", color: "#7CFCEA",
+        padding: { x: 15, y: 12 },
+      }).setOrigin(0.5).setDepth(9).setInteractive({ useHandCursor: true })
+        .on("pointerdown", () => this.hideConfirm());
+      return;
+    }
     this.confirmText = this.add.text(
       this.panelX + this.panelWidth / 2,
       y + 42,
@@ -624,8 +643,10 @@ export class MenuScene extends Phaser.Scene {
   private hideConfirm(): void {
     this.confirmVisible = false;
     this.confirmText?.destroy();
+    this.confirmCancelText?.destroy();
     this.confirmPanel?.destroy();
     this.confirmText = undefined;
+    this.confirmCancelText = undefined;
     this.confirmPanel = undefined;
   }
 }

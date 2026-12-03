@@ -46,6 +46,7 @@ import {
   keyboardBindingLabel,
 } from "../config/Controls";
 import { InputManager } from "../systems/InputManager";
+import { mobileControls, isMobileViewport } from "../systems/MobileControls";
 import { AudioManager, BGM, SFX } from "../systems/AudioManager";
 import {
   ALEX_ARMS_TEXTURE_KEY,
@@ -380,6 +381,7 @@ export class MultiplayerScene extends Phaser.Scene {
     void this.prepareAuthenticatedMatch();
 
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      mobileControls.hide();
       this.events.off(
         Phaser.Scenes.Events.POST_UPDATE,
         this.updatePresentation,
@@ -410,6 +412,7 @@ export class MultiplayerScene extends Phaser.Scene {
     // Em corrida só ESC/START saem (o B do controle é o slide) e pedem
     // confirmação: quem sai fica sem classificação.
     const inRace = this.phase === "countdown" || this.phase === "racing";
+    mobileControls.show(inRace ? "gameplay" : "dialog");
     if (inRace ? this.input$.isPauseJustDown() : this.input$.isCancelJustDown()) {
       if (!inRace || time < this.quitConfirmUntil) {
         this.backToMenu();
@@ -612,7 +615,7 @@ export class MultiplayerScene extends Phaser.Scene {
     this.addLobbyObject(raceInfo);
 
     const backHint = this.add
-      .text(centerX, bottomY, "ESC / B / SELECT para voltar", textStyle("#565f80", "14px"))
+      .text(centerX, bottomY, isMobileViewport() ? "TOQUE EM VOLTAR OU OK" : "ESC / B / SELECT para voltar", textStyle("#565f80", "14px"))
       .setOrigin(0.5);
     this.registerViewportLayout(() => backHint.setPosition(this.scale.width / 2, this.scale.height - 40));
     this.addLobbyObject(backHint);
@@ -1376,7 +1379,7 @@ export class MultiplayerScene extends Phaser.Scene {
     const controlsHint = this.add
       .text(
         centerX,
-        this.scale.height - 18,
+        this.scale.height - (isMobileViewport() ? 100 : 18),
         this.controlsHint(),
         textStyle("#8892b0", "13px")
       )
@@ -1388,11 +1391,12 @@ export class MultiplayerScene extends Phaser.Scene {
       this.rivals.forEach((rival) => rival.hudText?.setX(this.scale.width - 24));
       this.countdownText?.setPosition(this.scale.width / 2, this.scale.height / 2);
       this.notificationText?.setX(this.scale.width / 2);
-      controlsHint.setPosition(this.scale.width / 2, this.scale.height - 18);
+      controlsHint.setPosition(this.scale.width / 2, this.scale.height - (isMobileViewport() ? 100 : 18));
     });
   }
 
   private controlsHint(): string {
+    if (isMobileViewport()) return "CONTROLES NA TELA";
     const gamepad = (this.input.gamepad?.total ?? 0) > 0;
     const label = (action: GameplayControlAction): string =>
       gamepad ? GAMEPAD_BINDING_LABELS[action] : keyboardBindingLabel(action);
@@ -1697,7 +1701,9 @@ export class MultiplayerScene extends Phaser.Scene {
     const lines: Array<[number, string, string, string]> = [
       [centerY + RESULT_OFFSETS[0], verdict, color, "48px"],
       [centerY + RESULT_OFFSETS[1], details, "#e8ecff", "18px"],
-      [centerY + RESULT_OFFSETS[2], "ENTER / A: revanche    ESC / B: voltar ao menu", "#8892b0", "16px"],
+      [centerY + RESULT_OFFSETS[2], isMobileViewport()
+        ? "TOQUE EM OK: REVANCHE    VOLTAR: MENU"
+        : "ENTER / A: revanche    ESC / B: voltar ao menu", "#8892b0", "16px"],
     ];
     const resultTexts = lines.map(([y, content, textColor, size]) => (
       this.add.text(centerX, y, content, textStyle(textColor, size))

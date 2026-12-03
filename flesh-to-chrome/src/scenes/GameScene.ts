@@ -2,6 +2,7 @@ import Phaser from "phaser";
 import { CAMERA, GRAVITY_Y, GAMEPLAY_TIMING } from "../config/GameConfig";
 import { AbilityState, createInitialAbilityState } from "../systems/AbilityState";
 import { InputManager } from "../systems/InputManager";
+import { mobileControls, isMobileViewport } from "../systems/MobileControls";
 import { CreditsSystem } from "../systems/CreditsSystem";
 import { HUD } from "../systems/HUD";
 import { SaveState } from "../systems/SaveState";
@@ -235,6 +236,7 @@ export class GameScene extends Phaser.Scene {
   };
 
   private readonly handleSceneShutdown = (): void => {
+    mobileControls.hide();
     this.events.off("player-attack", this.handlePlayerAttack);
     this.events.off("player-dash-start", this.handlePlayerDashStart);
     this.events.off("player-dash-ready", this.handlePlayerDashReady);
@@ -626,6 +628,11 @@ export class GameScene extends Phaser.Scene {
 
     this.save = SaveState.load();
     this.input$ = new InputManager(this);
+    if (this.scene.isActive("LoadingScene")) {
+      this.events.once(Phaser.Scenes.Events.RESUME, () => mobileControls.show("gameplay"));
+    } else {
+      mobileControls.show("gameplay");
+    }
     this.credits = new CreditsSystem(this.data$.wallet, this.data$.consolidatedCreditIds);
     this.hud = new HUD(this);
     this.hud.setDashUnlocked(this.activeAbilities.thrusters);
@@ -675,8 +682,8 @@ export class GameScene extends Phaser.Scene {
 
     const viewportWidth = this.scale.width;
     const viewportHeight = this.scale.height;
-    this.physics.world.setBounds(0, 0, this.levelLengthPx + viewportWidth, viewportHeight);
-    this.cameras.main.setBounds(0, 0, this.levelLengthPx + viewportWidth, viewportHeight);
+    this.physics.world.setBounds(0, 0, this.levelLengthPx + viewportWidth, Math.max(720, viewportHeight));
+    this.cameras.main.setBounds(0, 0, this.levelLengthPx + viewportWidth, Math.max(720, viewportHeight));
     const route = this.data$.descent ? descentRouteForPhase(this.data$.phaseId) : undefined;
     if (route) {
       this.cameras.main.scrollX = Math.floor(Phaser.Math.Clamp(
@@ -1157,13 +1164,16 @@ export class GameScene extends Phaser.Scene {
 
   private togglePause(): void {
     this.isPaused = !this.isPaused;
+    mobileControls.show(this.isPaused ? "paused" : "gameplay");
     if (this.isPaused) {
       AudioManager.pauseBgm();
       this.physics.world.pause();
       this.tweens.pauseAll();
       this.time.paused = true;
       this.anims.pauseAll();
-      const menuHelp = "\nS / ↓ para voltar ao menu principal";
+      const menuHelp = isMobileViewport()
+        ? "\nUse os botões na tela para voltar, reiniciar ou sair"
+        : "\nS / ↓ para voltar ao menu principal";
       const syncState = CloudSession.campaignSyncState();
       const syncWarning = syncState.status === "idle"
         ? ""
@@ -1171,7 +1181,7 @@ export class GameScene extends Phaser.Scene {
           ? "\nCONFLITO: o save local ainda não foi reconciliado."
           : "\nAVISO: há progresso local aguardando a nuvem.";
       this.pauseText = this.add
-        .text(this.scale.width / 2, this.scale.height / 2, `PAUSADO\nESC / START para voltar | ENTER / A para reiniciar a fase${menuHelp}${syncWarning}`, {
+        .text(this.scale.width / 2, this.scale.height / 2, `PAUSADO${isMobileViewport() ? "" : "\nESC / START para voltar | ENTER / A para reiniciar a fase"}${menuHelp}${syncWarning}`, {
           fontFamily: "Courier New, monospace",
           fontSize: "26px",
           color: "#ffffff",

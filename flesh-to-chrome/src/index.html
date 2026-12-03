@@ -2,7 +2,7 @@
 <html lang="pt-BR">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>Flesh to Chrome</title>
     <link rel="icon" type="image/png" href="./assets/ui/favicon.png" />
     <style>
@@ -13,24 +13,135 @@
         width: 100%;
         height: 100%;
         overflow: hidden;
+        overscroll-behavior: none;
         font-family: "Courier New", monospace;
       }
       #game-root {
         display: flex;
         align-items: center;
         justify-content: center;
-        width: 100vw;
-        height: 100vh;
+        width: 100%;
+        height: 100%;
+        height: 100dvh;
         background: #05050a;
+        touch-action: none;
       }
       canvas {
         display: block;
         image-rendering: pixelated;
       }
+      #rotate-device, #mobile-controls { display: none; }
+      @media (pointer: coarse) and (orientation: portrait) {
+        #rotate-device {
+          position: fixed;
+          z-index: 100;
+          inset: 0;
+          display: flex;
+          flex-direction: column;
+          align-items: center;
+          justify-content: center;
+          gap: 18px;
+          padding: 24px;
+          box-sizing: border-box;
+          background: #05050a;
+          color: #7cfcea;
+          text-align: center;
+          font-size: clamp(20px, 5vw, 30px);
+        }
+        #rotate-device span { font-size: 54px; }
+        #rotate-device small { color: #c8cfe8; font-size: 15px; }
+      }
+      @media (pointer: coarse) and (orientation: landscape) {
+        #mobile-controls:not([data-mode="hidden"]) {
+          position: fixed;
+          z-index: 50;
+          inset: 0;
+          display: block;
+          pointer-events: none;
+        }
+        #mobile-controls button {
+          position: absolute;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          box-sizing: border-box;
+          width: clamp(58px, 12vh, 76px);
+          height: clamp(58px, 12vh, 76px);
+          border: 2px solid #7cfcea;
+          border-radius: 50%;
+          background: #06111dd9;
+          color: white;
+          font: bold clamp(11px, 2.4vh, 15px) "Courier New", monospace;
+          text-align: center;
+          text-shadow: 0 1px 3px #000;
+          touch-action: none;
+          user-select: none;
+          -webkit-user-select: none;
+          pointer-events: auto;
+        }
+        #mobile-controls button.pressed { background: #127c83e8; transform: scale(0.94); }
+        #mobile-controls .jump { left: calc(env(safe-area-inset-left) + 18px); bottom: calc(env(safe-area-inset-bottom) + 16px); }
+        #mobile-controls .slide { left: calc(env(safe-area-inset-left) + 90px); bottom: calc(env(safe-area-inset-bottom) + 16px); }
+        #mobile-controls .attack { right: calc(env(safe-area-inset-right) + 18px); bottom: calc(env(safe-area-inset-bottom) + 16px); }
+        #mobile-controls .scan { right: calc(env(safe-area-inset-right) + 90px); bottom: calc(env(safe-area-inset-bottom) + 16px); }
+        #mobile-controls .dash { right: calc(env(safe-area-inset-right) + 162px); bottom: calc(env(safe-area-inset-bottom) + 16px); }
+        #mobile-controls .pause {
+          left: 50%;
+          bottom: calc(env(safe-area-inset-bottom) + 16px);
+          margin-left: -27px;
+          width: 54px;
+          height: 42px;
+          border-radius: 8px;
+        }
+        #mobile-controls .pause-action { display: none; }
+        #mobile-controls .navigation-action { display: none; }
+        #mobile-controls[data-mode="paused"] .gameplay-action { display: none; }
+        #mobile-controls[data-mode="paused"] .pause-action { display: flex; }
+        #mobile-controls[data-mode="navigation"] .gameplay-action { display: none; }
+        #mobile-controls[data-mode="navigation"] .navigation-action { display: flex; }
+        #mobile-controls[data-mode="dialog"] .gameplay-action { display: none; }
+        #mobile-controls[data-mode="dialog"] .nav-back,
+        #mobile-controls[data-mode="dialog"] .nav-confirm { display: flex; }
+        #mobile-controls .resume { right: calc(env(safe-area-inset-right) + 18px); bottom: calc(env(safe-area-inset-bottom) + 16px); }
+        #mobile-controls .restart { right: calc(env(safe-area-inset-right) + 90px); bottom: calc(env(safe-area-inset-bottom) + 16px); }
+        #mobile-controls .menu { left: calc(env(safe-area-inset-left) + 18px); bottom: calc(env(safe-area-inset-bottom) + 16px); }
+        #mobile-controls .nav-back { left: calc(env(safe-area-inset-left) + 18px); bottom: calc(env(safe-area-inset-bottom) + 16px); }
+        #mobile-controls .nav-up { left: calc(env(safe-area-inset-left) + 90px); bottom: calc(env(safe-area-inset-bottom) + 16px); }
+        #mobile-controls .nav-down { left: calc(env(safe-area-inset-left) + 162px); bottom: calc(env(safe-area-inset-bottom) + 16px); }
+        #mobile-controls .nav-confirm { right: calc(env(safe-area-inset-right) + 18px); bottom: calc(env(safe-area-inset-bottom) + 16px); }
+      }
+      @media (pointer: coarse) and (orientation: landscape) and (max-height: 340px) {
+        #mobile-controls button { width: 52px; height: 52px; font-size: 10px; }
+        #mobile-controls .slide { left: calc(env(safe-area-inset-left) + 76px); }
+        #mobile-controls .nav-up { left: calc(env(safe-area-inset-left) + 76px); }
+        #mobile-controls .nav-down { left: calc(env(safe-area-inset-left) + 134px); }
+        #mobile-controls .scan, #mobile-controls .restart { right: calc(env(safe-area-inset-right) + 76px); }
+        #mobile-controls .dash { right: calc(env(safe-area-inset-right) + 134px); }
+      }
     </style>
   </head>
   <body>
     <div id="game-root"></div>
+    <div id="mobile-controls" data-mode="hidden" aria-label="Controles de toque">
+      <button class="jump gameplay-action" data-action="jump" aria-label="Pular">PULAR</button>
+      <button class="slide gameplay-action" data-action="slide" aria-label="Deslizar">SLIDE</button>
+      <button class="dash gameplay-action" data-action="dash" aria-label="Dash">DASH</button>
+      <button class="scan gameplay-action" data-action="scan" aria-label="Scan">SCAN</button>
+      <button class="attack gameplay-action" data-action="attack" aria-label="Atacar">ATACAR</button>
+      <button class="pause gameplay-action" data-action="pause" aria-label="Pausar">Ⅱ</button>
+      <button class="menu pause-action" data-action="menuDown">MENU</button>
+      <button class="restart pause-action" data-action="confirm">REINICIAR</button>
+      <button class="resume pause-action" data-action="pause">VOLTAR</button>
+      <button class="nav-back navigation-action" data-action="cancel">VOLTAR</button>
+      <button class="nav-up navigation-action" data-action="menuUp">↑</button>
+      <button class="nav-down navigation-action" data-action="menuDown">↓</button>
+      <button class="nav-confirm navigation-action" data-action="confirm">OK</button>
+    </div>
+    <div id="rotate-device" role="status" aria-live="polite">
+      <span aria-hidden="true">⟳</span>
+      Vire o celular para jogar
+      <small>Use o modo paisagem para ver o jogo e os controles.</small>
+    </div>
     <script type="module" src="./main.ts"></script>
   </body>
 </html>

@@ -8,6 +8,7 @@ import {
 import { MenuBackdrop, drawTechPanel, preloadMenuBackdrop } from "../objects/MenuBackdrop";
 import { AudioManager, BGM, SFX } from "../systems/AudioManager";
 import { InputManager } from "../systems/InputManager";
+import { isMobileViewport } from "../systems/MobileControls";
 import { SaveState } from "../systems/SaveState";
 import { startLoadingTransition } from "../systems/SceneTransition";
 
@@ -80,6 +81,11 @@ export class ControlsScene extends Phaser.Scene {
     this.selectedIndex = 0;
     this.optionTexts = [];
 
+    if (isMobileViewport()) {
+      this.createMobileLayout(width, height);
+      return;
+    }
+
     drawTechPanel(this, panelX, panelY, panelWidth, panelHeight, 5, 0x7cfcea);
     this.add.text(centerX, panelY + 30, "CONTROLES // PROTOCOLO DE SOBREVIVÊNCIA", {
       fontFamily: "Courier New, monospace",
@@ -125,6 +131,50 @@ export class ControlsScene extends Phaser.Scene {
     this.add.text(centerX, panelY + panelHeight - 22, "← → / DIRECIONAL escolher   ENTER / A confirmar   ESC / B voltar", {
       fontFamily: "Courier New, monospace", fontSize: "13px", color: "#8d96ad",
     }).setOrigin(0.5).setDepth(7);
+  }
+
+  private createMobileLayout(width: number, height: number): void {
+    const centerX = width / 2;
+    const panelWidth = Math.min(1020, width - 48);
+    const panelX = centerX - panelWidth / 2;
+    const panelY = 22;
+    drawTechPanel(this, panelX, panelY, panelWidth, height - 44, 5, 0x7cfcea);
+    this.add.text(centerX, 62, "CONTROLES DE TOQUE", {
+      fontFamily: "Courier New, monospace", fontSize: "32px", color: "#7CFCEA",
+    }).setOrigin(0.5).setDepth(7);
+    this.add.text(centerX, 109, "Alex corre automaticamente. Toque nos botões durante a fase.", {
+      fontFamily: "Courier New, monospace", fontSize: "19px", color: "#c8cfe8",
+    }).setOrigin(0.5).setDepth(7);
+
+    const rows = [
+      ["PULAR", "Salta; toque outra vez para salto duplo"],
+      ["SLIDE", "Mantenha pressionado para deslizar"],
+      ["ATACAR", "Golpeia obstáculos e inimigos"],
+      ["SCAN", "Revela caminhos e segredos"],
+      ["DASH", "Avança rapidamente após desbloquear"],
+      ["Ⅱ", "Pausa a partida"],
+    ] as const;
+    rows.forEach(([label, description], index) => {
+      const column = index < 3 ? 0 : 1;
+      const row = index % 3;
+      const x = panelX + 44 + column * (panelWidth / 2);
+      const y = 171 + row * 80;
+      this.add.text(x, y, label, {
+        fontFamily: "Courier New, monospace", fontSize: "23px", color: "#FFD37C",
+      }).setDepth(7);
+      this.add.text(x, y + 32, description, {
+        fontFamily: "Courier New, monospace", fontSize: "17px", color: "#e8ecff",
+        wordWrap: { width: panelWidth / 2 - 60 },
+      }).setDepth(7);
+    });
+
+    this.options = this.campaignSetup
+      ? [
+          { label: "INICIAR CAMPANHA", action: () => this.startCampaign() },
+          { label: "VOLTAR", action: () => this.returnToMenu() },
+        ]
+      : [{ label: "VOLTAR", action: () => this.returnToMenu() }];
+    this.createOptions(centerX, height - 75);
   }
 
   update(_time: number, delta: number): void {
@@ -173,7 +223,9 @@ export class ControlsScene extends Phaser.Scene {
       drawTechPanel(this, x - 132, y - 25, 264, 50, 6, 0x36e2ff);
       const text = this.add.text(x, y, option.label, {
         fontFamily: "Courier New, monospace", fontSize: "16px", color: "#e8ecff",
-      }).setOrigin(0.5).setDepth(7).setInteractive({ useHandCursor: true })
+      });
+      if (isMobileViewport()) text.setPadding(20, 12);
+      text.setOrigin(0.5).setDepth(7).setInteractive({ useHandCursor: true })
         .on("pointerover", () => this.select(index))
         .on("pointerdown", () => {
           this.select(index);
