@@ -71,6 +71,12 @@ export interface RaceStartMessage extends RaceScopedMessage {
   startAt: number;
 }
 
+/** Confirma o horário exato recebido; retransmissões não mudam a largada. */
+export interface RaceStartAckMessage extends RaceScopedMessage {
+  type: "race-start-ack";
+  startAt: number;
+}
+
 export interface RaceFinishMessage extends RaceScopedMessage {
   type: "race-finish";
   rawTimeMs: number;
@@ -99,6 +105,7 @@ export type MultiplayerMessage =
   | RaceReadyMessage
   | PlayerSnapshotMessage
   | RaceStartMessage
+  | RaceStartAckMessage
   | RaceFinishMessage
   | RaceDnfMessage
   | RematchSignalMessage;
@@ -174,6 +181,7 @@ export function isMultiplayerMessage(value: unknown): value is MultiplayerMessag
         typeof value.finished === "boolean"
       );
     case "race-start":
+    case "race-start-ack":
       return hasValidRaceId(value) && isTimestamp(value.startAt);
     case "race-finish":
       return (

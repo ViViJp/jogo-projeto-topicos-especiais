@@ -25,6 +25,7 @@ const { rematchBlocked } = require("./rematch");
 const db = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const table = process.env.TABLE_NAME;
 const lobbyMs = 10 * 60 * 1000;
+const TURN_ISSUES_PER_MINUTE = 12;
 
 function response(statusCode, body) {
   return {
@@ -231,11 +232,39 @@ async function issueConnectionTicket(userId, match, requestId) {
 }
 
 /** STUN e TURN temporário só para quem está na partida, enquanto ela aceita conexão. */
-function issueIceServers(userId, match, requestId) {
+async function issueIceServers(userId, match, requestId) {
   const decision = issueDecision(match, userId, Date.now());
   if (decision.error === "not-participant") return fail(403, "FORBIDDEN", "Partida de outro jogador.", requestId);
   if (decision.error) return fail(409, "MATCH_CLOSED", "A partida não aceita mais conexão.", requestId);
-  return response(200, iceServersFor(userId, Date.now()));
+  const minute = Math.floor(Date.now() / 60_000);
+  const key = { pk: `TURN#${match.id}`, sk: `ISSUE#${userId}#${minute}` };
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const previous = await getKey(key.pk, key.sk);
+    if ((previous?.requests || 0) >= TURN_ISSUES_PER_MINUTE) {
+      return fail(429, "TURN_RATE_LIMIT", "Aguarde antes de pedir novas credenciais ICE.", requestId);
+    }
+    try {
+      if (!previous) {
+        await db.send(new PutCommand({
+          TableName: table,
+          Item: { ...key, requests: 1, ttl: (minute + 2) * 60 },
+          ConditionExpression: "attribute_not_exists(pk)",
+        }));
+      } else {
+        await db.send(new UpdateCommand({
+          TableName: table,
+          Key: key,
+          UpdateExpression: "SET requests = :next",
+          ConditionExpression: "requests = :old",
+          ExpressionAttributeValues: { ":next": previous.requests + 1, ":old": previous.requests },
+        }));
+      }
+      return response(200, iceServersFor(userId, Date.now()));
+    } catch (error) {
+      if (error.name !== "ConditionalCheckFailedException") throw error;
+    }
+  }
+  return fail(429, "TURN_RATE_LIMIT", "Muitas solicitações simultâneas de credenciais ICE.", requestId);
 }
 
 async function consumeStoredTicket(ticket) {
@@ -745,12 +774,14 @@ async function leaveMatch(userId, match, opId, mark, requestId) {
   }
   const participants = participantIds(match);
   if (match.state === "lobby" && userId !== match.hostUserId) return leaveLobbyAsGuest(userId, match, opId, mark);
-  if (match.state === "running" && participants.length > 2) return departRace(userId, match, opId, mark);
 
-  // Anfitrião saindo do lobby fecha a sala; no 1v1 em corrida o outro vence,
-  // exceto na largada (contagem regressiva), que só cancela.
+  // A janela inicial cancela a corrida inteira, independentemente do número
+  // de participantes. Depois dela, uma saída em 3/4 jogadores vira DNF.
   const beforeStart = match.state === "lobby";
   const cancelled = beforeStart || earlyAbandon(match);
+  if (match.state === "running" && participants.length > 2 && !cancelled) {
+    return departRace(userId, match, opId, mark);
+  }
   const finishedAt = nowIso();
   const result = cancelled
     ? null

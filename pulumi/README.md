@@ -111,7 +111,100 @@ pulumi config set flesh-to-chrome:sesFromEmail seu-email@exemplo.com
 
 Com 4 jogadores a largada exige que todos estejam conectados entre si. Um
 jogador em rede que bloqueia P2P (4G, empresa, universidade) só conecta por
-relay TURN. A stack não sobe o servidor TURN: aponta para um que vocês operam.
+relay TURN. A stack `dev` agora provisiona automaticamente um coturn numa EC2
+`t3.small`, com Elastic IP, Security Group, segredo no Secrets Manager e alarmes
+CloudWatch e VPC pública dedicada. `Pulumi.dev.yaml` ativa `managedTurn`; a stack `prod` continua sem
+TURN até haver aprovação e infraestrutura própria. O deploy da dev só ocorre
+depois que a branch entrar na `main` e o workflow de CI passar.
+
+O bootstrap usa credenciais TURN REST temporárias e busca o segredo pelo perfil
+IAM da EC2. O segredo não aparece no user-data nem no Git. A Lambda `partidas`
+recebe o mesmo segredo como variável protegida pelo Pulumi. O IP público fica
+estável numa substituição de instância; o Security Group abre 3478 UDP/TCP e
+49160–49259 UDP. Não há SSH público. Esta primeira implantação oferece TURN
+UDP/TCP sem TLS; redes que exigem TURN/TLS na porta 443 ainda precisam de DNS,
+certificado e uma configuração adicional.
+
+Para implantar e confirmar na dev, com credenciais AWS e Pulumi disponíveis:
+
+```bash
+cd pulumi
+pulumi stack select dev
+pulumi preview
+pulumi up
+pulumi stack output turn_enabled       # true
+pulumi stack output turn_public_ip
+pulumi stack output turn_urls
+pulumi stack output turn_instance_id
+```
+
+O output `turn_enabled` indica configuração da Lambda; confirme também a saúde
+do coturn e uma conexão real. Se o bootstrap falhar, a
+Lambda pode emitir credenciais embora o relay não responda. Confira pelo
+Session Manager (o perfil IAM já permite SSM):
+
+```bash
+INSTANCE=$(pulumi stack output turn_instance_id)
+aws ssm start-session --target "$INSTANCE"
+```
+
+Na sessão aberta pelo SSM:
+
+```bash
+sudo systemctl status coturn
+sudo runuser -u turnserver -- test -r /etc/turnserver.conf
+sudo ss -H -lun '( sport = :3478 )'
+sudo ss -H -ltn '( sport = :3478 )'
+sudo python3 /usr/local/bin/turn-health.py --probe-only
+sudo journalctl -u coturn --since '-30 min'
+sudo journalctl -u turn-health.service --since '-30 min'
+sudo tail -n 100 /var/log/cloud-init-output.log
+sudo systemctl restart coturn
+```
+
+O bootstrap configura `/etc/turnserver.conf` como `root:turnserver` e `640`, testa
+a leitura pelo usuário do serviço, confirma a porta 3478 em UDP/TCP e faz uma alocação
+TURN com credencial REST temporária. A sonda repete a alocação a cada minuto,
+confere o IP de relay retornado e publica `CoturnAllocate` no CloudWatch; o
+alarme dispara após três amostras ruins ou ausentes. Essa sonda local não prova
+que clientes externos alcançam o Elastic IP: confirme isso no playtest com
+`forceRelay=1` em redes diferentes.
+
+O coturn limita oito alocações por usuário, 64 no servidor e 8 MB/s agregados.
+A rota autenticada limita cada participante a 12 emissões de credencial por
+minuto e devolve `TURN_RATE_LIMIT` (HTTP 429) se excedido. O cliente mostra no
+lobby quando o relay não foi configurado, quando a rota ICE falha, quando o
+servidor TURN não responde ou quando a sessão expirou; a tentativa direta por
+STUN continua disponível. Alarmes
+CloudWatch observam o processo coturn, a alocação TURN, falha de status da EC2, CPU acima de
+80% e saída de rede acima de 500 MB/h. Configure
+`flesh-to-chrome:turnAlertEmail` para receber o
+tópico SNS e confirme a inscrição enviada por e-mail. Sem esse valor, o preview
+avisa que não há destinatário; `turn_alert_email_configured` permanece `false`
+e os alarmes não enviam e-mail. Use a tag `Component=TURN`
+no Cost Explorer e crie um orçamento mensal AWS para essa tag após ativá-la
+como tag de alocação de custos; o alarme de rede é apenas um indicador de gasto.
+
+Para forçar relay no playtest, acrescente `forceRelay=1` à URL do jogo na dev
+e compartilhe o convite gerado mantendo esse parâmetro. O cliente configura
+`iceTransportPolicy: relay`; sem TURN, mostra falha em vez de usar conexão
+direta. Em `chrome://webrtc-internals`, verifique que o par selecionado tem
+candidato `relay`. Repita com dois jogadores diretos, quatro na mesma rede,
+quatro em redes diferentes e após desligar temporariamente o coturn. A rota
+ICE deve negar um usuário que não participa da partida. Renove a página após
+uma hora para pedir novas credenciais; sessões estabelecidas podem continuar
+até a próxima negociação ICE.
+
+Para girar o segredo gerenciado, aumente `flesh-to-chrome:turnRotation` na
+configuração da stack e aplique. O Pulumi gera outra senha, publica nova versão
+no Secrets Manager, atualiza a Lambda e **substitui a EC2** para que o bootstrap
+busque a nova versão. Faça isso em janela de manutenção: conexões existentes
+caem e os jogadores precisam reentrar. Para recuperar falha da EC2, reinicie o
+serviço via SSM; se a instância estiver irrecuperável, substitua-a com Pulumi,
+preservando o Elastic IP. Confira novamente `relay` antes de encerrar o incidente.
+
+Para uma stack que usa um servidor TURN externo, deixe `managedTurn` desligado
+e configure as URLs e o segredo manualmente:
 
 O servidor precisa aceitar **segredo compartilhado** no formato TURN REST
 (coturn `use-auth-secret`, eturnal ou Pion TURN). A Lambda `partidas` assina,
@@ -145,11 +238,10 @@ pulumi config set flesh-to-chrome:turnTtlSeconds 3600    # opcional, padrão 1 h
 pulumi config set flesh-to-chrome:stunUrls "stun:turn.exemplo.com:3478"  # opcional
 ```
 
-O `pulumi up` (ou o deploy da `main`) passa esses valores para a Lambda
-`partidas`, e o output `turn_enabled` mostra se o TURN entrou. Sem
-`turnUrls` e `turnSecret`, a rota `POST /matches/{id}/ice-servers` devolve
-só STUN. O segredo fica criptografado no estado do Pulumi e na variável de
-ambiente da Lambda; nunca vai para o `cloud-config.json` nem para o Git.
+O `pulumi up` passa esses valores para a Lambda `partidas`, e o output
+`turn_enabled` mostra se o TURN entrou. Sem TURN, a rota
+`POST /matches/{id}/ice-servers` devolve só STUN. O segredo não vai para o
+`cloud-config.json`.
 
 Para conferir: numa corrida, `chrome://webrtc-internals` deve mostrar um par
 de candidatos `relay` quando a conexão direta não é possível.

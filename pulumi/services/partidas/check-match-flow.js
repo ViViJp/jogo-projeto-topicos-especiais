@@ -189,6 +189,12 @@ function observedBy(self, results) {
   const relayed = await call("g1", "POST", `/matches/${room.id}/ice-servers`);
   assert.match(relayed.body.iceServers[1].username, /^\d+:g1$/, "credencial TURN atrelada ao jogador");
   assert.equal((await call("intruso", "POST", `/matches/${room.id}/ice-servers`)).status, 403);
+  for (let request = 0; request < 10; request++) {
+    assert.equal((await call("g1", "POST", `/matches/${room.id}/ice-servers`)).status, 200);
+  }
+  const limited = await call("g1", "POST", `/matches/${room.id}/ice-servers`);
+  assert.equal(limited.status, 429, "credenciais ICE têm limite por jogador e minuto");
+  assert.equal(limited.body.error.code, "TURN_RATE_LIMIT");
   delete process.env.TURN_URLS;
   delete process.env.TURN_SECRET;
 
@@ -242,13 +248,33 @@ function observedBy(self, results) {
   const disputed = await call("y", "POST", `/matches/${duo.id}/finish`, { result: result(39_000, 0), observed: { x: result(40_000, 0) } });
   assert.equal(disputed.body.resultStatus, "disputed");
 
-  // 1v1 na contagem regressiva: sair cancela, ninguém vence.
-  const countdown = await lobbyOf("p", ["q"]);
-  await startRace(countdown, ["p", "q"]);
-  meta(countdown.id).startedAt = ago(3_000);
-  const quit = await call("q", "POST", `/matches/${countdown.id}/leave`, {});
-  assert.equal(quit.body.state, "cancelled");
-  assert.equal(quit.body.result, null, "a contagem regressiva não gera vitória");
+  // Dois, três e quatro corredores: a primeira saída na janela inicial cancela
+  // a partida inteira, sem classificação nem histórico para ninguém.
+  for (const size of [2, 3, 4]) {
+    const players = Array.from({ length: size }, (_, index) => `count-${size}-${index}`);
+    const countdown = await lobbyOf(players[0], players.slice(1));
+    await startRace(countdown, players);
+    meta(countdown.id).startedAt = ago(3_000);
+    const quit = await call(players.at(-1), "POST", `/matches/${countdown.id}/leave`, {});
+    assert.equal(quit.body.state, "cancelled", `${size} jogadores: a contagem cancela`);
+    assert.equal(quit.body.result, null, `${size} jogadores: ninguém vence`);
+    assert.equal(quit.body.resultStatus, "cancelled");
+    assert.equal(meta(countdown.id).result, null);
+    for (const player of players) {
+      assert.equal(store.has(`USER#${player}|ACTIVE`), false, `${size} jogadores: vínculo liberado`);
+      assert.equal([...store.values()].some((item) => item.pk === `USER#${player}` && item.sk.startsWith("RESULT#") && item.matchId === countdown.id), false,
+        `${size} jogadores: sem histórico`);
+    }
+    assert.equal([...store.values()].some((item) => item.pk === `MATCH#${countdown.id}` && item.type === "match.cancelled"), true);
+  }
+
+  // Depois da janela inicial, até uma sala cheia continua para os demais.
+  const lateFour = await lobbyOf("late-h", ["late-a", "late-b", "late-c"]);
+  await startRace(lateFour, ["late-h", "late-a", "late-b", "late-c"]);
+  const laterLeave = await call("late-c", "POST", `/matches/${lateFour.id}/leave`, {});
+  assert.equal(laterLeave.body.state, "running");
+  assert.equal(laterLeave.body.resultStatus, "pending");
+  assert.deepEqual(laterLeave.body.departedUserIds, ["late-c"]);
 
   // Recuperação com todos os rivais ausentes: cancela na largada, premia depois.
   const solo = await lobbyOf("r", ["s", "t"]);
@@ -273,7 +299,7 @@ function observedBy(self, results) {
   assert.equal(legacyDone.body.resultStatus, "confirmed");
   assert.equal(legacyDone.body.result.winnerUserId, "l1");
 
-  console.log("match flow: sala de 4, saída no lobby, largada do anfitrião, placar de 4, saída na corrida, disputa, contagem e 1v1 legado OK");
+  console.log("match flow: sala de 4, saída no lobby, largada, placar, abandono inicial 2/3/4, saída posterior, disputa e 1v1 legado OK");
 })().catch((error) => {
   console.error(error);
   process.exitCode = 1;

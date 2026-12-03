@@ -18,6 +18,7 @@ import { LoadingScene } from "./scenes/LoadingScene";
 import { MatchHistoryScene } from "./scenes/MatchHistoryScene";
 import { NotificationCenterScene } from "./scenes/NotificationCenterScene";
 import { mobileControls } from "./systems/MobileControls";
+import { shouldSleepForOrientation } from "./systems/OrientationPolicy";
 
 const config: Phaser.Types.Core.GameConfig = {
   type: Phaser.AUTO,
@@ -103,7 +104,7 @@ const config: Phaser.Types.Core.GameConfig = {
 };
 
 let game: Phaser.Game | undefined;
-let portrait = false;
+let sleptForOrientation = false;
 
 function syncVisibleHeight(): void {
   // Em alguns navegadores Android, 100dvh ainda inclui a barra de endereço.
@@ -114,15 +115,20 @@ function syncVisibleHeight(): void {
 
 function syncOrientation(): void {
   syncVisibleHeight();
-  const shouldPause = window.matchMedia("(pointer: coarse) and (orientation: portrait)").matches;
-  if (!game && !shouldPause) game = new Phaser.Game(config);
-  if (!game || shouldPause === portrait) return;
-  portrait = shouldPause;
-  if (portrait) {
-    mobileControls.releaseAll();
+  const portrait = window.matchMedia("(pointer: coarse) and (orientation: portrait)").matches;
+  mobileControls.setOrientationBlocked(portrait);
+  if (!game && !portrait) game = new Phaser.Game(config);
+  if (!game) return;
+  // No multiplayer o loop deve continuar enviando heartbeats e avançando o
+  // relógio da corrida. A cena congela apenas a física local.
+  const multiplayer = game.scene.isActive("MultiplayerScene") || game.scene.isPaused("MultiplayerScene");
+  document.documentElement.dataset.orientationContext = multiplayer ? "multiplayer" : "campaign";
+  if (shouldSleepForOrientation(portrait, multiplayer) && !sleptForOrientation) {
     game.loop.sleep();
-  } else {
+    sleptForOrientation = true;
+  } else if ((!portrait || multiplayer) && sleptForOrientation) {
     game.loop.wake(true);
+    sleptForOrientation = false;
   }
 }
 
