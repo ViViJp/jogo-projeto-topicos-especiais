@@ -11,7 +11,6 @@ on:
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_NAME: ${{ github.repository }}/server
 
 jobs:
   build-and-push:
@@ -41,9 +40,10 @@ jobs:
       - name: Run pack build
         working-directory: ./flesh-to-chrome/server
         run: |
-          pack build ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.vars.outputs.tag }} \
+          image_name="${REGISTRY}/${GITHUB_REPOSITORY,,}/server"
+          pack build "${image_name}:${{ steps.vars.outputs.tag }}" \
             --builder paketobuildpacks/builder-jammy-base \
             --env "BP_NODE_VERSION=24" \
             --path . \
             --publish \
-            --tag ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
+            --tag "${image_name}:latest"

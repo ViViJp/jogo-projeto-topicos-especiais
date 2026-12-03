@@ -11,7 +11,7 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update
 printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d
 chmod 755 /usr/sbin/policy-rc.d
-apt-get install -y coturn python3-boto3 curl
+apt-get install -y coturn python3-boto3 curl iproute2
 rm -f /usr/sbin/policy-rc.d
 
 metadata_token=$(curl -fsS -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 21600' \
@@ -37,7 +37,8 @@ done
 test -n "$turn_secret"
 
 umask 077
-cat > /etc/turnserver.conf <<EOF
+config_tmp=$(mktemp /etc/turnserver.conf.XXXXXX)
+cat > "$config_tmp" <<EOF
 listening-port=3478
 external-ip=${TURN_PUBLIC_IP}/${private_ip}
 use-auth-secret
@@ -60,6 +61,10 @@ no-dtls
 no-cli
 EOF
 unset turn_secret
+chown root:turnserver "$config_tmp"
+chmod 640 "$config_tmp"
+mv -f "$config_tmp" /etc/turnserver.conf
+runuser -u turnserver -- test -r /etc/turnserver.conf
 printf 'TURNSERVER_ENABLED=1\n' > /etc/default/coturn
 mkdir -p /etc/systemd/system/coturn.service.d
 cat > /etc/systemd/system/coturn.service.d/restart.conf <<'EOF'
@@ -68,42 +73,18 @@ Restart=always
 RestartSec=5s
 EOF
 cat > /usr/local/bin/turn-health.py <<'PY'
-import boto3
-import subprocess
-import urllib.request
-
-token_request = urllib.request.Request(
-    "http://169.254.169.254/latest/api/token",
-    method="PUT",
-    headers={"X-aws-ec2-metadata-token-ttl-seconds": "60"},
-)
-token = urllib.request.urlopen(token_request, timeout=3).read().decode()
-instance_request = urllib.request.Request(
-    "http://169.254.169.254/latest/meta-data/instance-id",
-    headers={"X-aws-ec2-metadata-token": token},
-)
-instance_id = urllib.request.urlopen(instance_request, timeout=3).read().decode()
-active = subprocess.run(["systemctl", "is-active", "--quiet", "coturn"], check=False).returncode == 0
-boto3.client("cloudwatch").put_metric_data(
-    Namespace="FleshToChrome/TURN",
-    MetricData=[{
-        "MetricName": "CoturnActive",
-        "Dimensions": [{"Name": "InstanceId", "Value": instance_id}],
-        "Value": 1 if active else 0,
-        "Unit": "Count",
-    }],
-)
+__TURN_HEALTH_SCRIPT__
 PY
 cat > /etc/systemd/system/turn-health.service <<'EOF'
 [Unit]
-Description=Publish coturn process health to CloudWatch
+Description=Publish coturn process and allocation health to CloudWatch
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/python3 /usr/local/bin/turn-health.py
 EOF
 cat > /etc/systemd/system/turn-health.timer <<'EOF'
 [Unit]
-Description=Check coturn process each minute
+Description=Check coturn process and allocation each minute
 [Timer]
 OnBootSec=2min
 OnUnitActiveSec=1min
@@ -113,4 +94,7 @@ EOF
 systemctl daemon-reload
 systemctl enable --now coturn
 systemctl is-active --quiet coturn
+ss -H -lun '( sport = :3478 )' | grep -q ':3478'
+ss -H -ltn '( sport = :3478 )' | grep -q ':3478'
 systemctl enable --now turn-health.timer
+python3 /usr/local/bin/turn-health.py --probe-only

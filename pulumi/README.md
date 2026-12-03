@@ -146,11 +146,29 @@ Session Manager (o perfil IAM já permite SSM):
 ```bash
 INSTANCE=$(pulumi stack output turn_instance_id)
 aws ssm start-session --target "$INSTANCE"
+```
+
+Na sessão aberta pelo SSM:
+
+```bash
 sudo systemctl status coturn
+sudo runuser -u turnserver -- test -r /etc/turnserver.conf
+sudo ss -H -lun '( sport = :3478 )'
+sudo ss -H -ltn '( sport = :3478 )'
+sudo python3 /usr/local/bin/turn-health.py --probe-only
 sudo journalctl -u coturn --since '-30 min'
+sudo journalctl -u turn-health.service --since '-30 min'
 sudo tail -n 100 /var/log/cloud-init-output.log
 sudo systemctl restart coturn
 ```
+
+O bootstrap configura `/etc/turnserver.conf` como `root:turnserver` e `640`, testa
+a leitura pelo usuário do serviço, confirma a porta 3478 em UDP/TCP e faz uma alocação
+TURN com credencial REST temporária. A sonda repete a alocação a cada minuto,
+confere o IP de relay retornado e publica `CoturnAllocate` no CloudWatch; o
+alarme dispara após três amostras ruins ou ausentes. Essa sonda local não prova
+que clientes externos alcançam o Elastic IP: confirme isso no playtest com
+`forceRelay=1` em redes diferentes.
 
 O coturn limita oito alocações por usuário, 64 no servidor e 8 MB/s agregados.
 A rota autenticada limita cada participante a 12 emissões de credencial por
@@ -158,7 +176,7 @@ minuto e devolve `TURN_RATE_LIMIT` (HTTP 429) se excedido. O cliente mostra no
 lobby quando o relay não foi configurado, quando a rota ICE falha, quando o
 servidor TURN não responde ou quando a sessão expirou; a tentativa direta por
 STUN continua disponível. Alarmes
-CloudWatch observam o processo coturn, falha de status da EC2, CPU acima de
+CloudWatch observam o processo coturn, a alocação TURN, falha de status da EC2, CPU acima de
 80% e saída de rede acima de 500 MB/h. Configure
 `flesh-to-chrome:turnAlertEmail` para receber o
 tópico SNS e confirme a inscrição enviada por e-mail. Use a tag `Component=TURN`

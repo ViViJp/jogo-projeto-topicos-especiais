@@ -127,7 +127,9 @@ def managed_turn(prefix: str, root: Path, config: pulumi.Config):
             {"name": "virtualization-type", "values": ["hvm"]},
         ],
     )
-    bootstrap = (root / "turn" / "bootstrap.sh").read_text()
+    bootstrap = (root / "turn" / "bootstrap.sh").read_text().replace(
+        "__TURN_HEALTH_SCRIPT__", (root / "turn" / "health.py").read_text().rstrip(),
+    )
     user_data = pulumi.Output.all(address.public_ip, secret.arn, version.version_id).apply(
         lambda values: bootstrap
             .replace("__TURN_PUBLIC_IP__", values[0])
@@ -192,6 +194,20 @@ def managed_turn(prefix: str, root: Path, config: pulumi.Config):
         statistic="Minimum",
         period=300,
         evaluation_periods=1,
+        comparison_operator="LessThanThreshold",
+        threshold=1,
+        dimensions={"InstanceId": instance.id},
+        treat_missing_data="breaching",
+        alarm_actions=[alert_topic.arn],
+    )
+    aws.cloudwatch.MetricAlarm(
+        "turn-allocation-alarm",
+        name=f"{prefix}-turn-allocation",
+        namespace="FleshToChrome/TURN",
+        metric_name="CoturnAllocate",
+        statistic="Minimum",
+        period=60,
+        evaluation_periods=3,
         comparison_operator="LessThanThreshold",
         threshold=1,
         dimensions={"InstanceId": instance.id},

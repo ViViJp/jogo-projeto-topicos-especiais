@@ -42,6 +42,6 @@ jobs:
 
       - name: Build and Push Docker Image
         run: |
-          IMAGE_NAME="ghcr.io/${{ github.repository }}:latest"
-          docker build -t $IMAGE_NAME flesh-to-chrome
-          docker push $IMAGE_NAME
+          image_name="ghcr.io/${GITHUB_REPOSITORY,,}:latest"
+          docker build -t "$image_name" flesh-to-chrome
+          docker push "$image_name"
