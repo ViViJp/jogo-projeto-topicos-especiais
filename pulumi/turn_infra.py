@@ -167,6 +167,11 @@ def managed_turn(prefix: str, root: Path, config: pulumi.Config):
             protocol="email",
             endpoint=alert_email,
         )
+    else:
+        pulumi.log.warn(
+            "TURN sem turnAlertEmail: os alarmes CloudWatch não terão destinatário de e-mail."
+        )
+    pulumi.export("turn_alert_email_configured", bool(alert_email))
     for name, metric, statistic, period, threshold in [
         ("health", "StatusCheckFailed", "Maximum", 300, 1),
         ("cpu", "CPUUtilization", "Average", 300, 80),

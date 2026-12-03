@@ -179,7 +179,9 @@ STUN continua disponível. Alarmes
 CloudWatch observam o processo coturn, a alocação TURN, falha de status da EC2, CPU acima de
 80% e saída de rede acima de 500 MB/h. Configure
 `flesh-to-chrome:turnAlertEmail` para receber o
-tópico SNS e confirme a inscrição enviada por e-mail. Use a tag `Component=TURN`
+tópico SNS e confirme a inscrição enviada por e-mail. Sem esse valor, o preview
+avisa que não há destinatário; `turn_alert_email_configured` permanece `false`
+e os alarmes não enviam e-mail. Use a tag `Component=TURN`
 no Cost Explorer e crie um orçamento mensal AWS para essa tag após ativá-la
 como tag de alocação de custos; o alarme de rede é apenas um indicador de gasto.
 
