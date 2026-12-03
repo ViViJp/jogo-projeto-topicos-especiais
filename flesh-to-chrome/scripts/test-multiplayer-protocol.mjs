@@ -326,6 +326,15 @@ fakeSignaling.signal({
 await new Promise((resolve) => setImmediate(resolve));
 assert.equal(FakePeerConnection.instances.length, 1);
 const oldConnection = FakePeerConnection.instances[0];
+const relayErrors = [];
+mesh.addEventListener("relayerror", (event) => relayErrors.push(event.detail));
+oldConnection.onicecandidateerror({ url: "stun:stun.example:3478", errorCode: 701, errorText: "offline" });
+oldConnection.onicecandidateerror({ url: "turn:relay.example:3478", errorCode: 701, errorText: "offline" });
+assert.equal(relayErrors.length, 1, "erro de STUN não deve ser confundido com erro de TURN");
+assert.equal(relayErrors[0].peerId, "alex-Z");
+assert.equal(relayErrors[0].url, "turn:relay.example:3478");
+assert.equal(relayErrors[0].code, 701);
+assert.equal(relayErrors[0].reason, "offline");
 
 fakeSignaling.state("closed");
 fakeSignaling.state("open");

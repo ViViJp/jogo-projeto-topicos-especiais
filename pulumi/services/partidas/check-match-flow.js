@@ -189,6 +189,12 @@ function observedBy(self, results) {
   const relayed = await call("g1", "POST", `/matches/${room.id}/ice-servers`);
   assert.match(relayed.body.iceServers[1].username, /^\d+:g1$/, "credencial TURN atrelada ao jogador");
   assert.equal((await call("intruso", "POST", `/matches/${room.id}/ice-servers`)).status, 403);
+  for (let request = 0; request < 10; request++) {
+    assert.equal((await call("g1", "POST", `/matches/${room.id}/ice-servers`)).status, 200);
+  }
+  const limited = await call("g1", "POST", `/matches/${room.id}/ice-servers`);
+  assert.equal(limited.status, 429, "credenciais ICE têm limite por jogador e minuto");
+  assert.equal(limited.body.error.code, "TURN_RATE_LIMIT");
   delete process.env.TURN_URLS;
   delete process.env.TURN_SECRET;
 

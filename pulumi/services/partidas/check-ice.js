@@ -30,5 +30,11 @@ assert.notEqual(iceServersFor("user-2", now, env).iceServers[1].credential, turn
 assert.equal(withTurn.ttlSeconds, 600);
 assert.equal(iceServersFor("user-1", now, { TURN_URLS: env.TURN_URLS }).iceServers.length, 1, "sem segredo não há TURN");
 assert.equal(iceServersFor("user-1", now, { ...env, TURN_TTL_SECONDS: "abc" }).ttlSeconds, 3600);
+assert.equal(iceServersFor("user-1", now, { ...env, TURN_TTL_SECONDS: "86400" }).ttlSeconds, 3600,
+  "configuração não pode emitir credenciais por mais de uma hora");
+assert.equal(iceServersFor("user-1", now, { ...env, TURN_TTL_SECONDS: "10" }).ttlSeconds, 300);
+const renewed = iceServersFor("user-1", now + 3_600_000, env).iceServers[1];
+assert.equal(Number(renewed.username.split(":")[0]), expiresAt + 3600, "renovação avança a expiração");
+assert.notEqual(renewed.credential, turn.credential, "credencial renovada recebe nova assinatura");
 
 console.log("ice servers: STUN padrão, TURN com credencial temporária e validação OK");

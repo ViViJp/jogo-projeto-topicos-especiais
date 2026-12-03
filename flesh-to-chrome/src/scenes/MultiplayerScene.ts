@@ -32,6 +32,7 @@ import {
   WebSocketSignaling,
 } from "../multiplayer/SignalingTransport";
 import { WebRtcMesh } from "../multiplayer/WebRtcMesh";
+import { loadIceConfiguration } from "../multiplayer/IceConfiguration";
 import { ParallaxBackdrop, preloadBackdrop } from "../objects/ParallaxBackdrop";
 import { TILED_CHECKPOINT_TEXTURE_KEY } from "../objects/TiledLevelRuntime";
 import {
@@ -167,6 +168,7 @@ export class MultiplayerScene extends Phaser.Scene {
   private backdrop?: ParallaxBackdrop;
 
   private statusText?: Phaser.GameObjects.Text;
+  private iceWarningText?: Phaser.GameObjects.Text;
   private roomText?: Phaser.GameObjects.Text;
   private peersText?: Phaser.GameObjects.Text;
   private timerText?: Phaser.GameObjects.Text;
@@ -369,6 +371,7 @@ export class MultiplayerScene extends Phaser.Scene {
     this.player = undefined;
     this.runtime = undefined;
     this.statusText = undefined;
+    this.iceWarningText = undefined;
     this.peersText = undefined;
     this.timerText = undefined;
     this.creditsText = undefined;
@@ -616,6 +619,14 @@ export class MultiplayerScene extends Phaser.Scene {
     });
     this.addLobbyObject(this.statusText);
     this.addLobbyObject(this.peersText);
+
+    this.iceWarningText = this.add.text(centerX, 560, "", {
+      ...textStyle("#FFB86C", "18px"),
+      align: "center",
+      wordWrap: { width: Math.min(820, this.scale.width - 96) },
+    }).setOrigin(0.5).setVisible(false);
+    this.registerViewportLayout(() => this.iceWarningText?.setX(this.scale.width / 2));
+    this.addLobbyObject(this.iceWarningText);
 
     const copyButton = this.add
       .text(centerX, 430, "[ COPIAR CONVITE DA SALA ]", {
@@ -899,8 +910,23 @@ export class MultiplayerScene extends Phaser.Scene {
     try {
       const signaling = await resolveSignaling(this.match?.id);
       // TURN da partida primeiro: com 4 jogadores, um par sem rota direta trava a largada.
-      const rtcConfiguration = await loadIceConfiguration(signaling.serverUrl, this.match?.id);
+      const ice = await loadIceConfiguration(signaling.serverUrl, this.match?.id);
       if (startId !== this.meshStartId) return;
+      const forceRelay = new URL(window.location.href).searchParams.get("forceRelay") === "1";
+      if (ice.warning) {
+        this.iceWarningText?.setText(ice.warning).setVisible(true);
+        console.warn("ICE/TURN: fallback ativo", { reason: ice.diagnostic, relayAvailable: ice.relayAvailable });
+      } else {
+        this.iceWarningText?.setVisible(false);
+      }
+      if (forceRelay && !ice.relayAvailable) {
+        this.statusText?.setText("Teste relay: TURN indisponível. Verifique a configuração ICE.").setColor("#ff8a8a");
+        this.iceWarningText?.setText(ice.warning ?? "Teste relay exige servidor TURN ativo.").setVisible(true);
+        return;
+      }
+      const rtcConfiguration: RTCConfiguration | undefined = forceRelay
+        ? { ...ice.configuration, iceTransportPolicy: "relay" }
+        : ice.configuration;
 
       this.mesh = new WebRtcMesh({
         localPeerId: this.localPeerId,
@@ -919,6 +945,21 @@ export class MultiplayerScene extends Phaser.Scene {
       this.mesh.addEventListener("peerdisconnected", (event) => {
         const { peerId } = (event as CustomEvent<{ peerId: string }>).detail;
         this.handlePeerDisconnected(peerId);
+      });
+      this.mesh.addEventListener("relayerror", (event) => {
+        const { peerId, url, code, reason } = (event as CustomEvent<{
+          peerId: string; url: string; code: number; reason: string;
+        }>).detail;
+        console.warn("Falha de conectividade TURN", { peerId, url, code, reason });
+        if (this.phase === "lobby") {
+          this.iceWarningText?.setText(`Relay TURN sem resposta (ICE ${code}). Tentando conexão direta.`).setVisible(true);
+        }
+      });
+      this.mesh.addEventListener("peerconnectionstate", (event) => {
+        const { state } = (event as CustomEvent<{ state: RTCPeerConnectionState }>).detail;
+        if (state === "failed" && this.phase === "lobby") {
+          this.iceWarningText?.setText("Falha na conexão ICE. Verifique rede, acesso e servidor TURN.").setVisible(true);
+        }
       });
       this.mesh.addEventListener("signalingstate", (event) => {
         const { state } = (event as CustomEvent<{ state: SignalingState }>).detail;
@@ -2387,39 +2428,6 @@ async function resolveSignaling(matchId?: string): Promise<ResolvedSignaling> {
   };
 }
 
-/**
- * Ordem: servidores emitidos pela partida (STUN + TURN temporário, quando a
- * stack tem TURN), depois o STUN do cloud-config e, no servidor local, /ice-config.
- */
-async function loadIceConfiguration(serverUrl?: string, matchId?: string): Promise<RTCConfiguration | undefined> {
-  if (matchId) {
-    const issued = await MatchService.iceServers(matchId);
-    if (issued.status === "ok" && issued.value?.length) return { iceServers: issued.value };
-  }
-  const published = await CloudSession.iceServers();
-  if (published.length) return { iceServers: published };
-  if (!serverUrl) return undefined;
-  const configurationUrl = new URL(serverUrl);
-  configurationUrl.protocol = configurationUrl.protocol === "wss:" ? "https:" : "http:";
-  configurationUrl.pathname = "/ice-config";
-  configurationUrl.search = "";
-  configurationUrl.hash = "";
-
-  const abortController = new AbortController();
-  const timeout = window.setTimeout(() => abortController.abort(), 2500);
-  try {
-    const response = await fetch(configurationUrl, { signal: abortController.signal });
-    if (!response.ok) return undefined;
-    const value: unknown = await response.json();
-    if (!isRecord(value) || !Array.isArray(value.iceServers)) return undefined;
-    return value as RTCConfiguration;
-  } catch {
-    return undefined;
-  } finally {
-    window.clearTimeout(timeout);
-  }
-}
-
 function inviteFromUrl(): string {
   const url = new URL(window.location.href);
   return url.searchParams.get("room")?.toUpperCase().replace(/[^A-Z2-9-]/g, "").slice(0, 11) || "";
@@ -2466,10 +2474,6 @@ function textStyle(color: string, fontSize: string): Phaser.Types.GameObjects.Te
 
 function isLoopbackHost(hostname: string): boolean {
   return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]";
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
 }
 
 async function copyText(value: string): Promise<boolean> {

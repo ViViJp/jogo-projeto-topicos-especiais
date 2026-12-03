@@ -155,6 +155,12 @@ export class WebRtcMesh extends EventTarget {
     connection.onicecandidate = ({ candidate }) => {
       if (candidate) this.sendSignal({ type: "ice-candidate", candidate: candidate.toJSON() }, peerId);
     };
+    connection.onicecandidateerror = (event) => {
+      if (!/^turns?:/i.test(event.url)) return;
+      this.dispatchEvent(new CustomEvent("relayerror", {
+        detail: { peerId, url: event.url, code: event.errorCode, reason: event.errorText },
+      }));
+    };
     connection.ondatachannel = ({ channel }) => this.configureDataChannel(peerId, state, channel);
     connection.onconnectionstatechange = () => {
       this.dispatchEvent(

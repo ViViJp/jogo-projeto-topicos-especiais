@@ -7,6 +7,7 @@ from pathlib import Path
 import pulumi
 import pulumi_aws as aws
 from cors_origins import cors_origins
+from turn_infra import managed_turn
 
 stack = pulumi.get_stack()
 if stack not in ("dev", "prod"):
@@ -917,6 +918,12 @@ def ice_env():
     stun_urls = config.get("stunUrls")
     if stun_urls:
         variables["STUN_URLS"] = stun_urls
+    if stack == "dev" and config.get_bool("managedTurn"):
+        if config.get("turnUrls") or config.get_secret("turnSecret") is not None:
+            raise Exception("managedTurn usa segredo gerado; remova turnUrls e turnSecret externos da dev.")
+        variables.update(managed_turn(prefix, root, config))
+        pulumi.export("turn_enabled", True)
+        return variables
     turn_urls = config.get("turnUrls")
     turn_secret = config.get_secret("turnSecret")
     if turn_urls and turn_secret is not None:
