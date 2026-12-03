@@ -17,13 +17,15 @@ import { FeedbackScene } from "./scenes/FeedbackScene";
 import { LoadingScene } from "./scenes/LoadingScene";
 import { MatchHistoryScene } from "./scenes/MatchHistoryScene";
 import { NotificationCenterScene } from "./scenes/NotificationCenterScene";
-import { isMobileViewport, mobileControls } from "./systems/MobileControls";
+import { mobileControls } from "./systems/MobileControls";
 
 const config: Phaser.Types.Core.GameConfig = {
   type: Phaser.AUTO,
   parent: "game-root",
   width: SCREEN_WIDTH,
-  height: isMobileViewport() ? 600 : SCREEN_HEIGHT,
+  // Os mapas usam o chão em y≈560 e elementos até y=720. Reduzir a altura
+  // lógica no celular corta a parte inferior da fase e encobre Alex.
+  height: SCREEN_HEIGHT,
   backgroundColor: "#05050a",
   scale: {
     // EXPAND preserva a proporção e a altura lógica de 720 px, mas amplia
@@ -103,7 +105,15 @@ const config: Phaser.Types.Core.GameConfig = {
 let game: Phaser.Game | undefined;
 let portrait = false;
 
+function syncVisibleHeight(): void {
+  // Em alguns navegadores Android, 100dvh ainda inclui a barra de endereço.
+  // O VisualViewport mede apenas a área realmente disponível para o canvas.
+  const height = window.visualViewport?.height ?? window.innerHeight;
+  document.documentElement.style.setProperty("--game-visible-height", `${Math.floor(height)}px`);
+}
+
 function syncOrientation(): void {
+  syncVisibleHeight();
   const shouldPause = window.matchMedia("(pointer: coarse) and (orientation: portrait)").matches;
   if (!game && !shouldPause) game = new Phaser.Game(config);
   if (!game || shouldPause === portrait) return;
@@ -118,4 +128,5 @@ function syncOrientation(): void {
 
 window.addEventListener("resize", syncOrientation);
 window.addEventListener("orientationchange", syncOrientation);
+window.visualViewport?.addEventListener("resize", syncOrientation);
 syncOrientation();
