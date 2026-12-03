@@ -1,5 +1,6 @@
 import Phaser from "phaser";
 import { InputManager } from "../systems/InputManager";
+import { mobileControls } from "../systems/MobileControls";
 import type { LoadingTransitionData } from "../systems/SceneTransition";
 import { loadingDestinationLabel } from "../systems/SceneTransition";
 
@@ -55,6 +56,7 @@ export class LoadingScene extends Phaser.Scene {
     this.transitionFinished = false;
     this.failedAsset = "";
     this.input$ = new InputManager(this);
+    mobileControls.hide();
     this.cameras.main.setBackgroundColor(0x03050a);
 
     this.add.rectangle(centerX, centerY, width, height, 0x03050a, 1);
@@ -146,6 +148,8 @@ export class LoadingScene extends Phaser.Scene {
   }
 
   update(): void {
+    // A cena de destino pode ter mostrado o HUD de toque durante create().
+    mobileControls.hide();
     if (this.failed) {
       if (this.input$.isConfirmJustDown()) this.retry();
       else if (this.input$.isCancelJustDown()) this.returnToMenu();
