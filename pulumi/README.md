@@ -90,7 +90,9 @@ O login Google só sai de `NOT_READY` com os dois valores abaixo. O segredo fica
 
 No Google Cloud, crie um cliente OAuth do tipo aplicação web. Em URIs de redirecionamento autorizados, coloque somente:
 
-`https://ftc-dev-negoci.auth.sa-east-1.amazoncognito.com/oauth2/idpresponse`
+`https://ftc-<stack>-negoci-<ID_DA_CONTA_AWS>.auth.sa-east-1.amazoncognito.com/oauth2/idpresponse`
+
+O valor exato sai do output `login_domain` da stack (acrescente `https://` na frente e `/oauth2/idpresponse` no fim). O prefixo do domínio do Cognito e o nome do bucket do frontend levam o ID da conta AWS no fim, porque são nomes globais; assim o `pulumi up` de outra conta não bate num nome já usado. `flesh-to-chrome:nameSuffix` troca esse sufixo, se for preciso.
 
 Na pasta `pulumi`, com a stack `dev` selecionada:
 

@@ -285,4 +285,12 @@ assert.ok(txtBlock, "registro TXT de verificação do SES existe");
 assert.match(txtBlock[0], /records=\[identity\.verification_token\]/, "TXT do SES sem aspas extras");
 assert.doesNotMatch(txtBlock[0], /f'"\{token\}"'|f"\\"\{token\}\\""/, "sem aspas em volta do token");
 
+// Bucket do S3 e prefixo do domínio do Cognito são nomes globais: precisam de sufixo da conta,
+// senão o `pulumi up` de outra conta quebra num nome já usado.
+assert.match(mainPy, /global_suffix = \(config\.get\("nameSuffix"\) or aws\.get_caller_identity\(\)\.account_id\)\.lower\(\)/);
+assert.match(mainPy, /frontend_bucket_name = f"\{prefix\}-frontend-\{global_suffix\}"/);
+assert.match(mainPy, /cognito_domain_prefix = f"ftc-\{stack\}-negoci-\{global_suffix\}"/);
+assert.match(mainPy, /bucket=frontend_bucket_name,/, "o bucket do frontend usa o nome com sufixo");
+assert.doesNotMatch(mainPy, /bucket=f"\{prefix\}-frontend"/, "nenhum bucket com nome global fixo");
+
 console.log("deploy workflow ok");

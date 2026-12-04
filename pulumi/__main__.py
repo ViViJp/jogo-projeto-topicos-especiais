@@ -20,7 +20,12 @@ prefix = f"flesh-to-chrome-{stack}"
 root = Path(__file__).parent
 services_dir = root / "services"
 domain = "flesh-to-chrome.negoci.online"
-cognito_domain_prefix = f"ftc-{stack}-negoci"
+# Bucket do S3 e prefixo de domínio do Cognito são nomes globais (de toda a AWS, o segundo por região).
+# Sem sufixo, o `pulumi up` de outra conta bate num nome já usado. O ID da conta é fixo e público o
+# bastante para isso, então o preview não muda a cada execução. `nameSuffix` troca o valor se preciso.
+global_suffix = (config.get("nameSuffix") or aws.get_caller_identity().account_id).lower()
+frontend_bucket_name = f"{prefix}-frontend-{global_suffix}"
+cognito_domain_prefix = f"ftc-{stack}-negoci-{global_suffix}"
 is_prod = stack == "prod"
 
 zone = None
@@ -398,7 +403,7 @@ def http_api(api, functions, authorizer):
 def frontend_cdn(certificate_arn=None, aliases=None):
     bucket = aws.s3.Bucket(
         "frontend",
-        bucket=f"{prefix}-frontend",
+        bucket=frontend_bucket_name,
         force_destroy=not is_prod,
     )
     aws.s3.BucketPublicAccessBlock(
